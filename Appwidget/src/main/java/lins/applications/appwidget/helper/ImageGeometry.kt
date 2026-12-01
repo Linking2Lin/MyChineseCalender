@@ -2,6 +2,7 @@ package lins.applications.appwidget.helper
 
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sqrt
 
 /**
  * 图片解码后的目标尺寸。
@@ -19,6 +20,22 @@ data class CropSquare(val left: Int, val top: Int, val size: Int)
 
 /** 纯几何运算，不创建 Bitmap；数值边界可以在普通 JVM 测试中验证。 */
 object ImageGeometry {
+    // 限制完整缩放画布，避免极端长宽比的图片产生过大的中间缓冲。
+    private const val AVATAR_DECODE_PIXELS = 1024 * 1024
+    private const val AVATAR_DECODE_LONG_SIDE = 4096
+
+    /** 优先保留中心方形的短边细节，限制完整画布的像素数和最长边。 */
+    fun avatarDecodeSize(width: Int, height: Int): ImageSize {
+        require(width > 0 && height > 0)
+        val scale = minOf(
+            1.0,
+            512.0 / min(width, height),
+            AVATAR_DECODE_LONG_SIDE.toDouble() / max(width, height),
+            sqrt(AVATAR_DECODE_PIXELS.toDouble() / width / height),
+        )
+        return ImageSize(max(1, (width * scale).toInt()), max(1, (height * scale).toInt()))
+    }
+
     /**
      * 按比例缩小到最长边不超过 maxSide，不放大小图。
      * 极端长宽比经整数截断后也至少保留 1 像素，避免解码器收到零尺寸。

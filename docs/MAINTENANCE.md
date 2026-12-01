@@ -37,9 +37,9 @@
 
 [WidgetScheduler](../Appwidget/src/main/java/lins/applications/appwidget/helper/WidgetScheduler.kt) 统一安排三类任务：30 分钟周期兜底、下一本地午夜的非精确闹钟，以及合并密集事件的即时任务。只有存在实际桌面实例才维持调度，最后一个实例删除后取消。
 
-触发后由 [SyncDateWorker](../Appwidget/src/main/java/lins/applications/appwidget/worker/SyncDateWorker.kt) 调用 [WidgetDataSyncHelper](../Appwidget/src/main/java/lins/applications/appwidget/helper/WidgetDataSyncHelper.kt)：先请求展示本地状态 → 加载今天 → 检查请求期间是否换日 → 再请求所有组件更新 → 成功后尽力预取明天。广播只排队，不在接收窗口里等待网络。
+即时任务按本地日期和触发来源使用 `KEEP` 去重。手动点击与自动刷新分别排队，后台退避期间仍可点击重试。Worker 在执行前检查桌面实例和目标日期，过期任务直接结束。周期任务沿用已有名称，升级时会清理旧版固定名称的即时任务，删除最后一个实例时按公共标签取消新版即时任务。
 
-点击刷新也调用同一个 `syncAndUpdate(context)`，该入口不提供强制联网参数。当天有有效内存或磁盘缓存时直接复用；当天缺失或之前请求失败且无有效数据时才请求接口。次日预取同样按日期复用缓存，不影响 App 页面原有的主动刷新能力。
+Glance 点击只等待 WorkManager 确认入队。由 [SyncDateWorker](../Appwidget/src/main/java/lins/applications/appwidget/worker/SyncDateWorker.kt) 调用 [WidgetDataSyncHelper](../Appwidget/src/main/java/lins/applications/appwidget/helper/WidgetDataSyncHelper.kt) 加载当天数据。命中缓存时更新全部组件一次。需要联网时，仓库通过 `onFetchStarted` 先请求更新展示，网络结束后再更新结果。请求期间跨日会补查新日期。自动任务成功后尽力预取明天，手动任务完成当天刷新即结束。
 
 Glance 活跃会话不能依靠重复调用 `update` 一定重进 `provideGlance`。新会话先读取本地头像和当天仓库首值来初始化首帧，避免点击后先显示空态；日期与头像随后仍在 `provideContent` 内持续收集，换日使用 `flatMapLatest` 切换日期订阅。新增状态也应进入这条可观察链路，而不是只在入口读取一次。
 
@@ -51,13 +51,13 @@ Glance 活跃会话不能依靠重复调用 `update` 一定重进 `provideGlance
 
 ## 4. 头像与诗词
 
-头像流程位于 [WidgetImageManager](../app/src/main/java/lins/applications/mychinesecalender/util/WidgetImageManager.kt)：选择器返回 URI 后立即取请求序号 → 在 IO 解码并限制最长边 → 居中裁剪圆形 → [LatestImageWriter](../Appwidget/src/main/java/lins/applications/appwidget/helper/LatestImageWriter.kt) 提交 → 发布头像版本变化 → 请求组件更新。
+选图后由 [WidgetImageManager](../app/src/main/java/lins/applications/mychinesecalender/util/WidgetImageManager.kt) 立即取请求序号。ImageDecoder 在 IO 调度器上解码，按编码方向和头像尺寸缩放并裁出中央方形。缩放画布同时受像素预算和长边上限约束。圆形 PNG 由 [LatestImageWriter](../Appwidget/src/main/java/lins/applications/appwidget/helper/LatestImageWriter.kt) 提交，随后通知组件更新。组件读取时限制最长边为 256 像素，较小的已有头像使用原尺寸。
 
 请求序号必须在启动后台工作前取得，代表用户真实选择顺序。编码互斥限制内存峰值，短临界区保护序号检查与最终替换。过时请求不能提交；最新请求失败保留原目标文件，不自动回退到已经淘汰的旧请求。输入位图与圆形结果由保存流程释放，正在被 Glance 使用的位图不能提前回收。这是进程内写入协调，不是后台持久任务或跨进程锁。
 
 诗词由 [PoemRepository](../Module_Poem/src/main/java/lins/libs/module_poem/repository/PoemRepository.kt) 独立处理。首次读取 [PoemTokenStore](../Module_Poem/src/main/java/lins/libs/module_poem/repository/PoemTokenStore.kt) 后优先复用内存 Token；读盘失败仍可申请新 Token，写盘失败保留内存值并在下次复用时重试保存。DataStore 文件名与键名保持原有值，兼容已有安装。
 
-HTTP 401/403 时先使内存 Token 失效，再尽力删除磁盘值；删除失败也不会重新读取已被拒绝的 Token。本次诗句请求最多尝试两次，第二次仍被拒绝也会清除无效 Token。其他失败返回 null，由页面保留旧诗词并显示错误；取消异常继续传播。响应模型中的 `token` 当前不会写回 DataStore，持久 Token 来自专门的 token 接口。同一仓库实例的整次诗词请求有互斥保护，避免重复申请或误清新 Token；它不是跨进程或跨仓库实例的锁，因此业务仍应复用已有仓库实例。
+携带 Token 的诗句请求收到 HTTP 400 且 `errCode=2002` 时，仓库清除已拒绝的 Token，最多重试一次。新用户配额耗尽（400/2003）、限流（403）及未知错误都保留已有 Token。匿名请求取得有效诗句和非空 Token 时会保存该凭证，后续请求复用。同一实例的请求通过互斥锁协调，取消异常继续传播。[今日诗词接口约定](https://www.jinrishici.com/doc/)
 
 ## 5. 修改需求对应哪些文件与测试
 
@@ -67,9 +67,9 @@ HTTP 401/403 时先使内存 Token 失效，再尽力删除磁盘值；删除失
 | 修改缓存优先级、保留范围 | `DailyRepository`、`CalendarRepositories`、两个 DAO | `DailyRepositoryTest`：同日与跨日并发、离线、跨日、写盘/清理失败恢复、取消与订阅首值 |
 | 修改诗词认证与存储 | `PoemRepository`、`PoemTokenStore`、`PoemResponse` | `PoemRepositoryTest`：磁盘故障、认证重试上限、并发复用、无效正文与取消 |
 | 修改 HTTP 日志 | `KtorClient`、`NetworkLogging` | `NetworkLoggingTest`：真实日志输出隐藏认证头与响应体，Release 不输出 HTTP 日志 |
-| 修改前台加载或手动刷新 | `MainActivity`、`MainViewModel`、`MainContent` | `MainViewModelTest`：换日取消、前台恢复、错误保留与数据库故障 |
-| 修改日期或后台时机 | `CalendarDates`、`WidgetScheduler`、`DateChangeReceiver`、`SyncDateWorker`、Manifest | `CalendarDatesTest`，另在设备验证时区、午夜、重启、Doze、最后一个组件删除 |
-| 修改图片处理；用户明确要求时修改布局 | `WidgetContent`、原有 Small/Medium/Max 布局、`ImageGeometry`、`WidgetImageManager`、`LatestImageWriter` | `WidgetBehaviorTest`、`LatestImageWriterTest`；图片逻辑修复应保留原有组件外观 |
+| 修改前台加载或手动刷新 | `MainActivity`、`MainViewModel`、`MainContent` | `MainViewModelTest` 覆盖读缓存期间的强刷合并、在途联网请求复用、跨日取消与错误保留 |
+| 修改日期或后台时机 | `CalendarDates`、`WidgetScheduler`、`DateChangeReceiver`、`SyncDateWorker`、Manifest | `CalendarDatesTest`、`WidgetSyncTest`。设备上另行验证午夜、时区、重启、Doze 和删除最后一个组件 |
+| 修改图片处理；用户明确要求时修改布局 | `WidgetContent`、原有 Small/Medium/Max 布局、`ImageGeometry`、`WidgetImageManager`、`LatestImageWriter` | `WidgetBehaviorTest`、`AvatarGeometryTest`、`LatestImageWriterTest`。运行 `:app:connectedDebugAndroidTest` 验证全景图、EXIF 方向和旧头像 |
 | 修改数据库结构 | `AppDataBase`、Entity、DAO、schemas | `DatabaseMigrationTest` 在设备上实际运行，验证 v2/v3 升级与重复数据保留策略 |
 | 修改主题 | `ui/theme`、页面语义配色、GlanceTheme | 页面与组件分别验证日/夜模式、大字体；二者主题入口不同 |
 | 修改发布或工具链 | 根/模块构建脚本、版本目录、ProGuard、CI | Debug/Release 均构建，核对反射入口及已有任务的持久化类名 |
@@ -90,7 +90,7 @@ Room 结构升级必须增加版本号并追加迁移，现有安装通过 `2→
 ./gradlew :Module_Base:connectedDebugAndroidTest
 ```
 
-本地 JVM 测试通过可注入日期、虚拟协程时间、内存缓存与 MockEngine 重现边界，不访问线上接口。`DatabaseMigrationTest` 使用测试专属数据库文件并在结束后清理。当前 CI 编译仪器测试 APK，但不运行设备测试，也不能证明目标 One UI 已正确绘制。
+本地 JVM 测试通过可注入日期、虚拟协程时间、内存缓存与 MockEngine 重现边界。`DatabaseMigrationTest` 在 Android 上创建并升级测试专属的 v2/v3 数据库，验证完成后清理文件。修改基础模块、依赖版本目录或迁移工作流的 PR 在 Android 14 模拟器上执行该测试。桌面实际绘制仍由目标 One UI 宿主验收。
 
 排查时先区分故障阶段：没有数据看接口/日期校验；有数据但 `cacheError` 看数据库与磁盘；仓库数据正确但组件不变化看订阅、更新请求和宿主；重启后头像/Token/任务丢失看持久化身份是否被改名。业务日志经 `Logger` 输出，日志初始化见 `MyApplication`。共享客户端的 HTTP 日志由 [NetworkLogging](../Module_Base/src/main/java/lins/libs/module_base/network/NetworkLogging.kt) 配置：Debug 使用 HEADERS、不打印请求和响应正文，并隐藏 `X-User-Token`、`Authorization`、`Cookie`、`Set-Cookie`；Release 使用 NONE。业务异常日志是另外一条路径，新增日志仍应避免直接输出 Token、个人数据或完整响应。
 
@@ -98,7 +98,7 @@ Room 结构升级必须增加版本号并追加迁移，现有安装通过 `2→
 
 ## 7. 如何阅读状态与测试
 
-建议先沿一条完整链路阅读，再看共享实现：主页从 `MainActivity → MainViewModel → CalendarRepositories.almanac → DailyRepository` 进入；小组件从 `RefreshAction` 或 `SyncDateWorker → WidgetDataSyncHelper → CalendarRepositories.lunar` 进入，显示由 `MyAppWidget` 独立订阅。网络适配器只负责一次请求，DAO 只负责持久化，优先级与失败恢复由仓库协调。
+主页加载沿 `MainActivity → MainViewModel → CalendarRepositories.almanac → DailyRepository` 执行。小组件点击由 `RefreshAction` 入队，随后走 `SyncDateWorker → WidgetDataSyncHelper → CalendarRepositories.lunar`，`MyAppWidget` 独立订阅展示。网络适配器执行单次请求，DAO 负责持久化，缓存优先级和失败恢复由仓库协调。
 
 | 状态或字段 | 含义 | 维护时避免的误读 |
 | --- | --- | --- |
@@ -130,7 +130,7 @@ Room 结构升级必须增加版本号并追加迁移，现有安装通过 `2→
 | [gradle.properties](../gradle.properties) | 构建进程、AndroidX 与资源类设置 | 构建 JVM 的网络属性不等于应用内 Ktor 配置 |
 | [app Manifest](../app/src/main/AndroidManifest.xml) | 权限、Application、页面与接收器 | 三个库 Manifest 当前没有独立注册项 |
 | [应用 R8 规则](../app/proguard-rules.pro) | 最终 APK 压缩时保留框架入口 | 库的 `consumer-rules.pro` 随 AAR 传递；库自身的 `proguard-rules.pro` 作用范围不同 |
-| [CI 工作流](../.github/workflows/android.yml) | 自动构建、JVM 测试和静态检查 | 当前只编译数据库仪器测试 APK，不运行设备测试 |
+| [构建 CI](../.github/workflows/android.yml) 和 [迁移 CI](../.github/workflows/room-migrations.yml) | Debug/Release、JVM 测试、Lint 和设备迁移 | 迁移工作流在 API 34 上执行 `:Module_Base:connectedDebugAndroidTest` |
 | [小组件 Provider](../Appwidget/src/main/res/xml/my_app_widget_info.xml) | 宿主尺寸、缩放和预览配置 | 与 Kotlin 布局参数共同构成外观约定，不在注释整理中调整 |
 | [小组件渐变](../Appwidget/src/main/res/drawable/widget_gradient_background.xml) / `values`、`values-night` | 背景绘制与日夜色值 | 页面主题与 Glance 使用不同入口，不能只看页面色板判断组件颜色 |
 | [备份规则](../app/src/main/res/xml/backup_rules.xml) / [数据提取规则](../app/src/main/res/xml/data_extraction_rules.xml) | 应用备份及设备迁移范围 | 与数据库文件名、头像路径和 Token 存储身份一起检查 |

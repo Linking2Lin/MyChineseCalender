@@ -133,6 +133,20 @@ class DailyRepository<T>(
      * @return DateLoadResult；保留指定日数据以及独立的网络/缓存错误，取消异常继续抛出。
      */
     suspend fun load(date: LocalDate, force: Boolean = false): DateLoadResult<T> =
+        load(date, force) {}
+
+    /**
+     * 加载指定日，并在实际发起网络请求前通知调用方，命中缓存时直接返回。
+     * @param date 目标公历日期。
+     * @param force 是否需要联网刷新已有缓存。
+     * @param onFetchStarted 回调在同日锁内执行，应尽快返回。
+     * @return 该日期的加载结果。
+     */
+    suspend fun load(
+        date: LocalDate,
+        force: Boolean = false,
+        onFetchStarted: suspend () -> Unit,
+    ): DateLoadResult<T> =
         dateLocks[Math.floorMod(date.hashCode(), dateLocks.size)].withLock {
             // 先确认实际磁盘值，才能判断内存数据是否需要补写；缓存故障不等于网络故障。
             var cacheError: Exception? = null
@@ -158,6 +172,7 @@ class DailyRepository<T>(
             // 独立记录已经校验的最新值，供持久化期间取消或失败时继续展示。
             var newest = cached
             try {
+                onFetchStarted()
                 val data = fetch(date)
                 // 防止不配合取消的适配器返回后继续写库；无效响应不能成为新的可展示数据。
                 currentCoroutineContext().ensureActive()

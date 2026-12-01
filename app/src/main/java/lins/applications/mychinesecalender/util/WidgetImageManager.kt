@@ -3,6 +3,7 @@ package lins.applications.mychinesecalender.util
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
+import android.graphics.Rect
 import android.net.Uri
 import android.widget.Toast
 import java.io.File
@@ -54,21 +55,10 @@ object WidgetImageManager {
         scope.launch {
             try {
                 val saved = destination.write(request) { output ->
-                    // ImageDecoder 处理图片编码方向；软件位图才可用于后续 Canvas 裁剪。
-                    val bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(appContext.contentResolver, uri)) { decoder, info, _ ->
-                        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                        // 在解码阶段限制最长边，避免先完整解码超大相片再缩小导致内存峰值。
-                        val target = ImageGeometry.fit(info.size.width, info.size.height, 512)
-                        decoder.setTargetSize(target.width, target.height)
-                    }
+                    val source = ImageDecoder.createSource(appContext.contentResolver, uri)
+                    val bitmap = decodeAvatar(source)
                     try {
-                        // 返回新位图，两层 finally 分别释放裁剪结果和原图，失败路径同样释放。
-                        val circular = getCircleBitmap(bitmap)
-                        try {
-                            check(circular.compress(Bitmap.CompressFormat.PNG, 100, output)) { "Unable to encode image" }
-                        } finally {
-                            circular.recycle()
-                        }
+                        check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) { "Unable to encode image" }
                     } finally {
                         bitmap.recycle()
                     }
@@ -87,6 +77,22 @@ object WidgetImageManager {
                     Toast.makeText(appContext, "图片设置失败，请换一张重试", Toast.LENGTH_SHORT).show()
                 }
             }
+        }
+    }
+
+    /** ImageDecoder 按编码方向处理原图，crop 的坐标对应 setTargetSize 之后的画布。 */
+    internal fun decodeAvatar(source: ImageDecoder.Source): Bitmap {
+        val square = ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            val target = ImageGeometry.avatarDecodeSize(info.size.width, info.size.height)
+            decoder.setTargetSize(target.width, target.height)
+            val crop = ImageGeometry.centerCrop(target.width, target.height)
+            decoder.crop = Rect(crop.left, crop.top, crop.left + crop.size, crop.top + crop.size)
+        }
+        return try {
+            getCircleBitmap(square)
+        } finally {
+            square.recycle()
         }
     }
 }

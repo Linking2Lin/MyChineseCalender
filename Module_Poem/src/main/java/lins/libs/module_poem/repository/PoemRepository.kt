@@ -6,6 +6,7 @@ import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.request.get
 import io.ktor.client.request.header
+import io.ktor.http.HttpStatusCode
 import io.ktor.http.isSuccess
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
@@ -26,8 +27,8 @@ import lins.libs.module_poem.model.PoemResponse
 class PoemRepository internal constructor(
     private val tokens: PoemTokenStore,
     private val client: HttpClient,
-    private val reportFailure: (String, Exception?) -> Unit = { message, error ->
-        Log.e("PoemRepository", message, error)
+    private val reportFailure: (String) -> Unit = { message ->
+        Log.e("PoemRepository", message)
     },
 ) {
     /**
@@ -53,6 +54,9 @@ class PoemRepository internal constructor(
     @Serializable
     private data class TokenResponse(val status: String, val data: String)
 
+    @Serializable
+    private data class ErrorResponse(val errCode: Int)
+
     /**
      * 优先复用进程内 Token，首次访问才读磁盘；获取成功后先保留内存再尝试写盘。
      * @return 可用 Token，获取失败返回 null；此时仍允许上层按原有行为尝试匿名请求。
@@ -65,28 +69,24 @@ class PoemRepository internal constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                reportFailure("Unable to read poem token cache", e)
+                reportFailure("Unable to read poem token cache (${e.javaClass.simpleName})")
                 null
             }
             tokenRead = true
         }
-        if (memoryToken != null) {
-            if (tokenDirty) persistToken()
-            return memoryToken
-        }
+        if (tokenDirty) persistToken()
+        memoryToken?.let { return it }
         return try {
             val response = client.get("https://v2.jinrishici.com/token")
             if (!response.status.isSuccess()) return null
             val result = response.body<TokenResponse>()
             if (result.status != "success" || result.data.isBlank()) return null
-            memoryToken = result.data
-            tokenDirty = true
-            persistToken()
-            memoryToken
+            replaceToken(result.data)
+            result.data
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            reportFailure("Unable to fetch poem token", e)
+            reportFailure("Unable to fetch poem token (${e.javaClass.simpleName})")
             null
         }
     }
@@ -102,23 +102,21 @@ class PoemRepository internal constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            reportFailure("Unable to persist poem token", e)
+            reportFailure("Unable to persist poem token (${e.javaClass.simpleName})")
         }
     }
 
     /**
-     * 标记认证失败 Token 不可信。即使删除磁盘缓存失败，也禁止重新读取它参与本轮重试。
-     * @return Unit；取消异常继续抛出，存储失败不阻断申请新 Token。
+     * 先更新内存中的凭证，再尝试持久化；传入 null 表示服务已拒绝该凭证。
      */
-    private suspend fun rejectToken() {
-        tokenRead = true
-        memoryToken = null
+    private suspend fun replaceToken(token: String?) {
+        memoryToken = token
         tokenDirty = true
         persistToken()
     }
 
     /**
-     * 获取一首可展示的诗词；HTTP 401/403 清 Token 后最多再请求一次，避免递归无限重试。
+     * 获取一首可展示的诗词。接口通过 HTTP 400 和业务码 2002 标明凭证无效，可换签一次。
      * HTTP 成功但业务状态失败或正文为空时返回 null，不以 HTTP 成功冒充有数据。
      * @return 有效 PoemResponse；普通网络/解析故障返回 null，由原有页面展示失败状态。
      * @throws CancellationException 调用方取消时传播，不吞掉取消或启动额外重试。
@@ -132,21 +130,27 @@ class PoemRepository internal constructor(
                     if (!token.isNullOrBlank()) header("X-User-Token", token)
                 }
                 if (response.status.isSuccess()) {
-                    return@withLock response.body<PoemResponse>().takeIf(PoemResponse::isUsable)
+                    val poem = response.body<PoemResponse>().takeIf(PoemResponse::isUsable)
+                        ?: return@withLock null
+                    if (token == null && !poem.token.isNullOrBlank()) replaceToken(poem.token)
+                    return@withLock poem
                 }
-                if (response.status.value != 401 && response.status.value != 403) {
-                    reportFailure("Poem HTTP ${response.status.value}", null)
+                val invalidToken = token != null && response.status == HttpStatusCode.BadRequest &&
+                    response.body<ErrorResponse>().errCode == 2002
+                if (!invalidToken) {
+                    reportFailure("Poem HTTP ${response.status.value}")
                     return@withLock null
                 }
                 // 第二次也拒绝时清掉无效 Token，但不再发起第三次请求。
-                rejectToken()
-                if (attempt == 1) reportFailure("Poem authentication retry rejected", null)
+                replaceToken(null)
+                if (attempt == 1) reportFailure("Poem authentication retry rejected")
             }
             null
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            reportFailure("Unable to fetch poem", e)
+            // 解码异常可能在 message 或 cause 中附带原始响应，诊断信息只保留异常类型。
+            reportFailure("Unable to fetch poem (${e.javaClass.simpleName})")
             null
         }
     }

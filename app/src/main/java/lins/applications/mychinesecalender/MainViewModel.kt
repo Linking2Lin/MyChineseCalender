@@ -11,6 +11,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import lins.applications.appwidget.data.CalendarRepositories
 import lins.libs.module_base.data.DailyRepository
 import lins.libs.module_base.data.DateLoadResult
@@ -42,6 +43,8 @@ class MainViewModel(
     // 订阅和加载分开管理：同一天强制刷新复用订阅，换日时两者都需要取消并重建。
     private var calendarObserver: Job? = null
     private var calendarLoad: Job? = null
+    // 只在主线程读写；每次新建任务（含换日）时清零。
+    private var forceRequestedDuringLoad = false
 
     private var poemRepository: PoemRepository? = null
     private val _poem = MutableStateFlow<PoemResponse?>(null)
@@ -75,8 +78,8 @@ class MainViewModel(
     }
 
     /**
-     * 根据调用瞬间的今天选择状态：换日取消旧加载并订阅新日期，同日正在加载则忽略重复操作。
-     * force 由手动按钮使用；遇到同日活动请求也不会额外排队一次 force。
+     * 换日取消旧加载并订阅新日期。同日读缓存期间的手动刷新合并为一次联网；
+     * 当前加载已经发起网络请求时，复用它处理这次点击。
      * @param force true 表示尝试强制联网；false 优先复用同日有效缓存。
      * @return Unit；排队加载并维护当前日期订阅，结果通过 calendar 状态流发布。
      */
@@ -97,10 +100,18 @@ class MainViewModel(
                 }
             }
         } else if (calendarLoad?.isActive == true) {
+            if (force) forceRequestedDuringLoad = true
             return
         }
-        calendarLoad = viewModelScope.launch(loadDispatcher) {
-            repository.load(date, force)
+        forceRequestedDuringLoad = false
+        calendarLoad = viewModelScope.launch {
+            var fetched = false
+            withContext(loadDispatcher) {
+                repository.load(date, force, onFetchStarted = { fetched = true })
+            }
+            if (forceRequestedDuringLoad && !fetched && today() == date) {
+                withContext(loadDispatcher) { repository.load(date, force = true) }
+            }
         }
     }
 

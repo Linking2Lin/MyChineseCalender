@@ -63,6 +63,7 @@ class PoemRepositoryTest {
     private val jsonHeaders = headersOf(HttpHeaders.ContentType, "application/json")
     private val poem = """{"status":"success","data":{"content":"测试诗句"}}"""
     private val token = """{"status":"success","data":"fresh-token"}"""
+    private val invalidToken = """{"status":"error","errCode":2002,"errMessage":"Invalid Token"}"""
 
     /**
      * Token 读写均失败时仍使用新凭证取诗，存储恢复后复用内存值并补写。
@@ -81,7 +82,7 @@ class PoemRepositoryTest {
             }
         }
         try {
-            val repository = PoemRepository(store, http) { _, _ -> }
+            val repository = PoemRepository(store, http) { }
             assertEquals("测试诗句", repository.fetchPoem()?.data?.content)
             // 第二次调用验证已获取的内存凭证被复用，同时重试此前失败的落盘。
             store.failRead = false
@@ -104,13 +105,18 @@ class PoemRepositoryTest {
             if (request.url.encodedPath == "/token") respond(token, headers = jsonHeaders)
             else {
                 sent += request.headers["X-User-Token"]
-                if (sent.size == 1) respond("denied", HttpStatusCode.Unauthorized)
+                if (sent.size == 1) respond(invalidToken, HttpStatusCode.BadRequest, jsonHeaders)
                 else respond(poem, headers = jsonHeaders)
             }
         }
         try {
-            assertNotNull(PoemRepository(store, http) { _, _ -> }.fetchPoem())
+            val repository = PoemRepository(store, http) { }
+            assertNotNull(repository.fetchPoem())
             assertEquals(listOf("stale-token", "fresh-token"), sent)
+            store.failWrite = false
+            assertNotNull(repository.fetchPoem())
+            assertEquals("fresh-token", store.token)
+            assertEquals(listOf("stale-token", "fresh-token", "fresh-token"), sent)
         } finally { http.close() }
     }
 
@@ -121,14 +127,73 @@ class PoemRepositoryTest {
     @Test fun persistentAuthenticationFailureIsBounded() = runTest {
         val store = Store("stale-token")
         var sentences = 0
+        var tokenRequests = 0
         val http = client { request ->
-            if (request.url.encodedPath == "/token") respond(token, headers = jsonHeaders)
-            else { sentences++; respond("denied", HttpStatusCode.Forbidden) }
+            if (request.url.encodedPath == "/token") {
+                tokenRequests++
+                respond(token, headers = jsonHeaders)
+            } else {
+                sentences++
+                respond(invalidToken, HttpStatusCode.BadRequest, jsonHeaders)
+            }
         }
         try {
-            assertNull(PoemRepository(store, http) { _, _ -> }.fetchPoem())
+            assertNull(PoemRepository(store, http) { }.fetchPoem())
             assertEquals(2, sentences)
+            assertEquals(1, tokenRequests)
             assertNull(store.token)
+        } finally { http.close() }
+    }
+
+    @Test fun quotaAndRateLimitRetainTokenWithoutRetry() = runTest {
+        val quotaError = """{"status":"error","errCode":2003}"""
+        for ((status, body) in listOf(HttpStatusCode.BadRequest to quotaError, HttpStatusCode.Forbidden to "limited")) {
+            val store = Store("valid")
+            val paths = mutableListOf<String>()
+            val http = client { request ->
+                paths += request.url.encodedPath
+                assertEquals("valid", request.headers["X-User-Token"])
+                respond(body, status, jsonHeaders)
+            }
+            try {
+                assertNull(PoemRepository(store, http) { }.fetchPoem())
+                assertEquals(listOf("/sentence"), paths)
+                assertEquals("valid", store.token)
+            } finally { http.close() }
+        }
+    }
+
+    @Test fun unreadableErrorPreservesTokenAndOmitsResponseFromLog() = runTest {
+        val store = Store("private-test-token")
+        val logs = mutableListOf<String>()
+        val http = client { respond("""{"errCode":"private-test-token"}""", HttpStatusCode.BadRequest, jsonHeaders) }
+        try {
+            assertNull(PoemRepository(store, http) { logs += it }.fetchPoem())
+            assertEquals("private-test-token", store.token)
+            assertTrue(logs.isNotEmpty())
+            assertTrue(logs.none { "private-test-token" in it })
+        } finally { http.close() }
+    }
+
+    @Test fun anonymousSuccessPersistsTokenForNextRepository() = runTest {
+        val store = Store()
+        var tokenRequests = 0
+        val sent = mutableListOf<String?>()
+        val http = client { request ->
+            if (request.url.encodedPath == "/token") {
+                tokenRequests++
+                respond("", HttpStatusCode.ServiceUnavailable)
+            } else {
+                sent += request.headers["X-User-Token"]
+                val issued = if (sent.size == 1) "issued-anonymously" else "unexpected-replacement"
+                respond("""{"status":"success","data":{"content":"诗句"},"token":"$issued"}""", headers = jsonHeaders)
+            }
+        }
+        try {
+            repeat(2) { assertNotNull(PoemRepository(store, http) { }.fetchPoem()) }
+            assertEquals(1, tokenRequests)
+            assertEquals(listOf(null, "issued-anonymously"), sent)
+            assertEquals("issued-anonymously", store.token)
         } finally { http.close() }
     }
 
@@ -144,7 +209,7 @@ class PoemRepositoryTest {
             } else respond(poem, headers = jsonHeaders)
         }
         try {
-            val repository = PoemRepository(Store(), http) { _, _ -> }
+            val repository = PoemRepository(Store(), http) { }
             assertTrue(List(4) { async { repository.fetchPoem() } }.awaitAll().all { it != null })
             assertEquals(1, tokens)
         } finally { http.close() }
@@ -158,7 +223,7 @@ class PoemRepositoryTest {
         val store = Store("valid")
         val http = client { respond("""{"status":"success","data":{"content":" "}}""", headers = jsonHeaders) }
         try {
-            assertNull(PoemRepository(store, http) { _, _ -> }.fetchPoem())
+            assertNull(PoemRepository(store, http) { }.fetchPoem())
             assertEquals("valid", store.token)
         } finally { http.close() }
     }
@@ -172,7 +237,7 @@ class PoemRepositoryTest {
         val http = client { requests++; respond(poem, headers = jsonHeaders) }
         try {
             try {
-                PoemRepository(Store().apply { cancelRead = true }, http) { _, _ -> }.fetchPoem()
+                PoemRepository(Store().apply { cancelRead = true }, http) { }.fetchPoem()
                 fail("Expected cancellation")
             } catch (_: CancellationException) { }
             assertEquals(0, requests)

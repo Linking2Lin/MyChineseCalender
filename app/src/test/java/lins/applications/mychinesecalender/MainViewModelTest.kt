@@ -3,6 +3,7 @@ package lins.applications.mychinesecalender
 import androidx.lifecycle.ViewModelStore
 import java.io.IOException
 import java.time.LocalDate
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
@@ -33,7 +34,7 @@ class MainViewModelTest {
      */
     private fun data(date: LocalDate) = CHNDate(year = date.toString(), lunarDate = "测试农历")
     /** 页面用内存缓存：broken 同时模拟读写故障，观察流仍保留以接收仓库状态。 */
-    private class Cache : DailyCache<CHNDate> {
+    private class Cache(private val beforeRead: suspend (LocalDate) -> Unit = {}) : DailyCache<CHNDate> {
         val rows = MutableStateFlow<Map<LocalDate, CHNDate>>(emptyMap())
         var broken = false
         /**
@@ -42,6 +43,7 @@ class MainViewModelTest {
          * @return CHNDate?；不存在时为 null，读取故障时抛出 IOException。
          */
         override suspend fun read(date: LocalDate): CHNDate? {
+            beforeRead(date)
             if (broken) throw IOException("database unavailable")
             return rows.value[date]
         }
@@ -68,6 +70,89 @@ class MainViewModelTest {
          * @return Unit；不修改测试数据。
          */
         override suspend fun prune(before: LocalDate, after: LocalDate) = Unit
+    }
+
+    @Test fun manualRefreshWhileReadingCacheRunsOneNetworkRequest() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        val store = ViewModelStore()
+        try {
+            val today = LocalDate.of(2026, 9, 6)
+            val disk = CompletableDeferred<Unit>()
+            val network = CompletableDeferred<Unit>()
+            val cache = Cache { disk.await() }
+            cache.rows.value = mapOf(today to data(today))
+            var requests = 0
+            val repository = DailyRepository(cache, { date ->
+                requests++
+                network.await()
+                data(date).copy(lunarDate = "联网更新")
+            }, { value, date -> value.isValidFor(date) }, { today }, dispatcher)
+            val vm = MainViewModel(repository, { today }, dispatcher)
+            store.put("calendar", vm)
+            vm.refreshCalendar()
+            runCurrent()
+            repeat(3) { vm.refreshCalendar(force = true) }
+            disk.complete(Unit)
+            runCurrent()
+            assertEquals(1, requests)
+            vm.refreshCalendar(force = true)
+            network.complete(Unit)
+            advanceUntilIdle()
+            assertEquals(1, requests)
+            assertEquals("联网更新", vm.calendar.value.data?.lunarDate)
+        } finally { store.clear(); Dispatchers.resetMain() }
+    }
+
+    @Test fun manualRefreshReusesNetworkAlreadyStartedOnCacheMiss() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        val store = ViewModelStore()
+        try {
+            val today = LocalDate.of(2026, 9, 6)
+            val network = CompletableDeferred<Unit>()
+            var requests = 0
+            val repository = DailyRepository(Cache(), { date ->
+                requests++
+                network.await()
+                data(date)
+            }, { value, date -> value.isValidFor(date) }, { today }, dispatcher)
+            val vm = MainViewModel(repository, { today }, dispatcher)
+            store.put("calendar", vm)
+            vm.refreshCalendar()
+            runCurrent()
+            assertEquals(1, requests)
+            vm.refreshCalendar(force = true)
+            network.complete(Unit)
+            advanceUntilIdle()
+            assertEquals(1, requests)
+            assertEquals(data(today), vm.calendar.value.data)
+        } finally { store.clear(); Dispatchers.resetMain() }
+    }
+
+    @Test fun changingDateDiscardsManualRefreshQueuedForYesterday() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        val store = ViewModelStore()
+        try {
+            val original = LocalDate.of(2026, 9, 6)
+            var today = original
+            val cache = Cache { if (it == original) awaitCancellation() }
+            today.plusDays(1).let { next -> cache.rows.value = mapOf(next to data(next)) }
+            var requests = 0
+            val repository = DailyRepository(cache, { date -> requests++; data(date) },
+                { value, date -> value.isValidFor(date) }, { today }, dispatcher)
+            val vm = MainViewModel(repository, { today }, dispatcher)
+            store.put("calendar", vm)
+            vm.refreshCalendar()
+            runCurrent()
+            vm.refreshCalendar(force = true)
+            today = original.plusDays(1)
+            vm.refreshCalendar()
+            advanceUntilIdle()
+            assertEquals(0, requests)
+            assertEquals(data(today), vm.calendar.value.data)
+        } finally { store.clear(); Dispatchers.resetMain() }
     }
 
     /**

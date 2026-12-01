@@ -2,7 +2,7 @@ package lins.applications.appwidget
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.PorterDuff
@@ -34,14 +34,19 @@ object WidgetImages {
 
     /**
      * 新进程的首次订阅也会调用读取；应在 IO 调度器执行。
-     * 二次采样减小传给 RemoteViews 的位图体积，读取失败返回 null，由展示层使用默认头像。
+     * 传给 RemoteViews 的最长边限制为 256 像素，原有小头像保留文件中可用的分辨率。
      * @param context 调用入口的 Context；长生命周期依赖使用 applicationContext，避免持有页面。
      * @return Bitmap；成功时返回解码结果，图片不存在或读取失败时返回 null。
      */
     fun load(context: Context): Bitmap? = try {
         val file = File(context.filesDir, WIDGET_CUSTOM_IMAGE_FILE)
-        if (file.exists()) BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = 2 })
-        else null
+        if (file.exists()) {
+            ImageDecoder.decodeBitmap(ImageDecoder.createSource(file)) { decoder, info, _ ->
+                val size = ImageGeometry.fit(info.size.width, info.size.height, 256)
+                decoder.setTargetSize(size.width, size.height)
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            }
+        } else null
     } catch (e: Exception) {
         Logger.e("WidgetImages", "Unable to decode avatar", e)
         null

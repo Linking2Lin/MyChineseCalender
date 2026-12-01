@@ -6,10 +6,10 @@ import kotlinx.serialization.Serializable
  * 今日诗词接口的顶层响应模型。
  *
  * `status` 用来表示接口层状态；`data` 是真正展示在 UI 上的诗词内容；
- * `token` 保留接口可能返回的字段，当前仓库不使用它更新 Token；持久 Token 来自独立 token 接口。
+ * 匿名请求成功时，仓库保存响应中的有效 Token，用于后续推荐。
  * @param status 服务端业务状态，只有 success 可通过可用性校验。
  * @param data 诗词正文与出处，null 表示没有可展示的数据。
- * @param token 服务端可能附带的 Token，当前保留解析但不用于持久化。
+ * @param token 服务端可能随诗句返回的 Token。
  */
 @Serializable
 data class PoemResponse(

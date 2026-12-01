@@ -9,8 +9,11 @@ import android.content.Intent
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.Operation
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
+import androidx.work.workDataOf
+import java.time.LocalDate
 import java.util.concurrent.TimeUnit
 import lins.applications.appwidget.MyAppWidgetReceiver
 import lins.applications.appwidget.receiver.DateChangeReceiver
@@ -27,9 +30,16 @@ import lins.libs.module_base.time.CalendarDates
 object WidgetScheduler {
     /** 午夜闹钟的显式广播 action；必须与 DateChangeReceiver 的白名单一致。 */
     const val ACTION_ROLLOVER = "lins.applications.appwidget.ROLLOVER"
-    // 唯一任务名是已有安装的持久化身份；随意改名会留下旧任务与新任务同时运行。
+    // 周期任务沿用旧名称；即时任务按本地日期合并，统一标签用于最后一个实例删除时清理。
     private const val PERIODIC = "sync_lunar_date"
-    private const val IMMEDIATE = "refresh_lunar_date"
+    private const val LEGACY_IMMEDIATE = "refresh_lunar_date"
+    private const val IMMEDIATE_TAG = "lunar_widget_immediate"
+    internal const val TARGET_DATE = "widget_target_date"
+    internal const val USER_CLICK = "widget_user_click"
+
+    /** 同一天的后台事件去重；点击独立于自动任务的退避，连续点击合并。 */
+    internal fun immediateName(date: LocalDate, fromClick: Boolean): String =
+        if (fromClick) "${LEGACY_IMMEDIATE}:click:$date" else "${LEGACY_IMMEDIATE}:$date"
 
     /**
      * 用实际桌面实例判断需求，避免仅因用户打开主页就长期运行农历同步。
@@ -50,25 +60,37 @@ object WidgetScheduler {
             return
         }
         // 不设置网络约束：离线跨天也要请求展示新日期的缓存/空态，而不是一直显示昨天。
-        WorkManager.getInstance(context).enqueueUniquePeriodicWork(
-            PERIODIC, ExistingPeriodicWorkPolicy.UPDATE,
-            PeriodicWorkRequestBuilder<SyncDateWorker>(30, TimeUnit.MINUTES).build(),
-        )
+        WorkManager.getInstance(context).apply {
+            cancelUniqueWork(LEGACY_IMMEDIATE)
+            enqueueUniquePeriodicWork(
+                PERIODIC, ExistingPeriodicWorkPolicy.UPDATE,
+                PeriodicWorkRequestBuilder<SyncDateWorker>(30, TimeUnit.MINUTES).build(),
+            )
+        }
         scheduleMidnight(context)
     }
 
-    /**
-     * 对密集触发的广播/订阅合并排队：KEEP 保留尚未完成的即时任务。
-     * 周期与即时任务名字不同，仍可能同时触发；仓库层按日期的 Mutex 负责串行化同日加载。
-     * @param context 调用入口的 Context；长生命周期依赖使用 applicationContext，避免持有页面。
-     * @return Unit；向 WorkManager 排队唯一即时任务，已有未完成任务时合并触发。
-     */
+    /** 系统广播、前台恢复、Glance 订阅等入口共用当天的自动任务。 */
     fun requestSync(context: Context) {
-        if (hasWidgets(context)) {
-            WorkManager.getInstance(context).enqueueUniqueWork(
-                IMMEDIATE, ExistingWorkPolicy.KEEP, OneTimeWorkRequestBuilder<SyncDateWorker>().build(),
-            )
-        }
+        requestSync(context, fromClick = false)
+    }
+
+    /**
+     * KEEP 合并同一天、同一来源的即时任务；昨天的退避不阻塞今天，后台退避不阻塞手动重试。
+     * @param context 调用入口的 Context；长生命周期依赖使用 applicationContext，避免持有页面。
+     * @param fromClick 是否为用户点击；点击任务失败即结束，允许用户再次立即尝试。
+     * @return 排队操作，供点击回调确认已入队；没有桌面实例时返回 null。
+     */
+    internal fun requestSync(context: Context, fromClick: Boolean): Operation? {
+        if (!hasWidgets(context)) return null
+        val date = CalendarDates.today()
+        val request = OneTimeWorkRequestBuilder<SyncDateWorker>()
+            .addTag(IMMEDIATE_TAG)
+            .setInputData(workDataOf(TARGET_DATE to date.toString(), USER_CLICK to fromClick))
+            .build()
+        return WorkManager.getInstance(context).enqueueUniqueWork(
+            immediateName(date, fromClick), ExistingWorkPolicy.KEEP, request,
+        )
     }
 
     /**
@@ -93,7 +115,8 @@ object WidgetScheduler {
     fun cancel(context: Context) {
         WorkManager.getInstance(context).apply {
             cancelUniqueWork(PERIODIC)
-            cancelUniqueWork(IMMEDIATE)
+            cancelUniqueWork(LEGACY_IMMEDIATE)
+            cancelAllWorkByTag(IMMEDIATE_TAG)
         }
         context.getSystemService(AlarmManager::class.java).cancel(rolloverIntent(context))
     }

@@ -101,6 +101,16 @@ class DailyRepositoryTest {
         assertTrue(results.all { it.data == "$today valid" })
     }
 
+    /** 冷加载和强制刷新在联网前各通知一次，同日缓存命中直接返回。 */
+    @Test fun fetchNotificationRunsOnlyBeforeAnActualRequest() = runTest {
+        val events = mutableListOf<String>()
+        val repository = DailyRepository(Cache(), { events += "fetch"; "valid" }, { _, _ -> true }, { today })
+        repository.load(today) { events += "cold" }
+        repository.load(today) { events += "cached" }
+        repository.load(today, force = true) { events += "forced" }
+        assertEquals(listOf("cold", "fetch", "forced", "fetch"), events)
+    }
+
     /**
      * 离线且只有昨天与明天缓存时，验证今天保持无数据状态，并保留今天的查询身份。
      * @return Unit；断言通过时正常结束，失败由 JUnit 报告。
