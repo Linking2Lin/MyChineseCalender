@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- 暗色模式渐变色：起始为 #2b333e，结束为 10% 透明度的 #2b333e (#1A2b333e) -->
+    <!-- 暗色默认渐变，顶部不透明，底部不透明度约 97%。 -->
     <color name="widget_gradient_start">#2b333e</color>
     <color name="widget_gradient_end">#F72b333e</color>
+    <color name="widget_system_primary">@android:color/system_accent1_200</color>
+    <color name="widget_system_secondary">@android:color/system_accent2_200</color>
 </resources>

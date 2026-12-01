@@ -15,7 +15,7 @@ import lins.applications.appwidget.helper.WidgetScheduler
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import lins.applications.mychinesecalender.ui.content.MainContent
-import lins.applications.mychinesecalender.ui.theme.MyChineseCalendarTheme
+import lins.applications.mychinesecalender.ui.theme.CalendarAppTheme
 
 /**
  * 单页面应用入口，只负责装配 ViewModel、Compose 和前台生命周期。
@@ -38,10 +38,11 @@ class MainActivity : ComponentActivity() {
 
         // Compose UI 入口：把数据和事件交给 MainContent，Activity 不直接写业务 UI。
         setContent {
-            MyChineseCalendarTheme {
+            CalendarAppTheme { followSystemColors ->
                 Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
                     MainContent(
                         viewModel = viewModel,
+                        followSystemColors = followSystemColors,
                         modifier = Modifier.padding(innerPadding)
                     )
                 }

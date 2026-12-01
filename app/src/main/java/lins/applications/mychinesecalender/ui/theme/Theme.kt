@@ -8,7 +8,10 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 // 关闭 dynamicColor 时使用固定色板；两个色板分别适用于深色和浅色背景。
 private val DarkColorScheme = darkColorScheme(
@@ -40,15 +43,14 @@ fun MyChineseCalendarTheme(
     dynamicColor: Boolean = true,
     content: @Composable () -> Unit
 ) {
-    // 动态色优先；只有关闭动态色或平台不支持时，才选用本项目固定色板。
-    val colorScheme = when {
-        dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-            val context = LocalContext.current
-            if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+    val context = LocalContext.current
+    val colorScheme = remember(context, LocalConfiguration.current, darkTheme, dynamicColor) {
+        when {
+            dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ->
+                if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+            darkTheme -> DarkColorScheme
+            else -> LightColorScheme
         }
-
-        darkTheme -> DarkColorScheme
-        else -> LightColorScheme
     }
 
     MaterialTheme(
@@ -56,4 +58,13 @@ fun MyChineseCalendarTheme(
         typography = Typography,
         content = content
     )
+}
+
+/** 两个 Activity 共用此入口，读取用户选择后再显示页面，避免冷启动时先闪过另一套颜色。 */
+@Composable
+internal fun CalendarAppTheme(content: @Composable (followSystemColors: Boolean) -> Unit) {
+    val context = LocalContext.current
+    val preference = remember(context) { AppColorPreference.observe(context) }
+    val enabled = preference.collectAsStateWithLifecycle(initialValue = null).value ?: return
+    MyChineseCalendarTheme(dynamicColor = enabled) { content(enabled) }
 }

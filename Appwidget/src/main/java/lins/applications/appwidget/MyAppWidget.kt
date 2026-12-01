@@ -12,7 +12,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.glance.GlanceId
 import androidx.glance.GlanceModifier
-import androidx.glance.GlanceTheme
 import androidx.glance.Image
 import androidx.glance.ImageProvider
 import androidx.glance.LocalSize
@@ -39,16 +38,24 @@ import androidx.glance.layout.wrapContentWidth
 import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.withContext
 import lins.applications.appwidget.action.RefreshAction
+import lins.applications.appwidget.appearance.WidgetAppearance
+import lins.applications.appwidget.appearance.WidgetAppearanceStore
+import lins.applications.appwidget.appearance.compactText
+import lins.applications.appwidget.appearance.displayLines
 import lins.applications.appwidget.data.CalendarRepositories
 import lins.applications.appwidget.helper.WidgetScheduler
+import lins.libs.module_base.Logger
 import lins.libs.module_base.model.LunarDateResponse
 import lins.libs.module_base.time.CalendarDates
 
@@ -83,15 +90,24 @@ class MyAppWidget : GlanceAppWidget() {
         val images = WidgetImages.revision.map { withContext(Dispatchers.IO) { WidgetImages.load(context) } }
         // 点击可能重建 Glance 会话。先读取本地头像和当天缓存，再提交首帧，避免空态/默认头像闪烁。
         // first 只等待本地查询，不等待网络；之后继续收集原流，接收刷新、换日与头像变化。
+        val appearances = WidgetAppearanceStore.observe(context).retryWhen { cause, _ ->
+            if (cause is CancellationException || cause !is Exception) return@retryWhen false
+            Logger.e("MyAppWidget", "Unable to read widget appearance", cause)
+            emit(WidgetAppearance())
+            delay(5_000)
+            true
+        }
+        val initialAppearance = appearances.first()
         val initialBitmap = images.first()
         val initialState = dates.first()
         provideContent {
             // remember 保持重组期间使用同一个流；Flow 的更新由 collectAsState 转为组合状态。
             val state by remember { dates }.collectAsState(initialState)
             val bitmap by remember { images }.collectAsState(initialBitmap)
+            val appearance by remember { appearances }.collectAsState(initialAppearance)
             // 网络失败时 data 仍可携带当天有效缓存；没有当天数据才进入空态。
             // 初次读取或重组期间也可能跨日，旧日期快照不能冒充今天。
-            WidgetContent(state.data.takeIf { state.date == CalendarDates.today() }, bitmap)
+            WidgetContent(state.data.takeIf { state.date == CalendarDates.today() }, bitmap, appearance)
         }
     }
 
@@ -108,6 +124,7 @@ class MyAppWidget : GlanceAppWidget() {
  * 头像的自适应计算需要扣除它，因此抽成常量与 padding 保持同步。
  */
 private val OUTER_VERTICAL_PADDING = 8.dp
+private val OUTER_HORIZONTAL_PADDING = 12.dp
 
 /**
  * 胶囊内容区的上下内边距，每侧 10dp；头像和文字的高度计算同时扣除这两侧。
@@ -149,34 +166,27 @@ private val TEXT_LINE_SPACING = 4.dp
  * 空态统一复用中等布局，仅替换两行文案；有数据时保留原有尺寸分支与布局参数。
  * @param date 待展示的农历模型；可空签名中的 null 采用原有空态，布局参数不变。
  * @param customBitmap 已读取的自定义头像；null 时沿用布局原有的默认头像。
+ * @param appearance 已保存的外观或正在预览的草稿。
+ * @param interactive 桌面实例启用点击刷新；设置页预览不生成点击动作。
  * @return Unit；向当前 Glance 组合发出原有尺寸分支或原有空态布局。
  */
 @Composable
-fun WidgetContent(date: LunarDateResponse?, customBitmap: Bitmap?) {
-    val size = LocalSize.current
-
-    if (date == null) {
-        MediumWidgetLayout(date = null, customBitmap = customBitmap)
-        return
-    }
-
-    when {
-        size.width >= MyAppWidget.BIG_SQUARE.width -> {
-            // 正式入口的大尺寸分支当前也使用中等布局。MaxWidgetLayout 保留供独立预览，
-            // 不应在注释整理或业务维护时直接切换到它，否则会改变现有展示。
-            MediumWidgetLayout(date = date, customBitmap = customBitmap)
-
-        }
-
-        size.width >= MyAppWidget.HORIZONTAL_RECTANGLE.width -> {
-            MediumWidgetLayout(date = date, customBitmap = customBitmap)
-        }
-
-        else -> {
-            SmallWidgetLayout(date = date)
-        }
+fun WidgetContent(
+    date: LunarDateResponse?,
+    customBitmap: Bitmap?,
+    appearance: WidgetAppearance = WidgetAppearance(),
+    interactive: Boolean = true,
+) {
+    if (date != null && LocalSize.current.width < MyAppWidget.HORIZONTAL_RECTANGLE.width) {
+        SmallWidgetLayout(date, appearance = appearance, interactive = interactive)
+    } else {
+        // 空态与正式大尺寸均沿用中等胶囊。
+        MediumWidgetLayout(date, customBitmap, appearance = appearance, interactive = interactive)
     }
 }
+
+private fun GlanceModifier.refreshOnClick(interactive: Boolean): GlanceModifier =
+    if (interactive) clickable(actionRunCallback<RefreshAction>()) else this
 
 // ────────────────────────────────────────────────────────────────
 //  小组件 · 小尺寸 — 药丸形，仅显示农历日期
@@ -189,21 +199,26 @@ fun WidgetContent(date: LunarDateResponse?, customBitmap: Bitmap?) {
  * @return Unit；组合原有小尺寸农历视图，尺寸、边距和文字样式不变。
  */
 @Composable
-fun SmallWidgetLayout(date: LunarDateResponse, modifier: GlanceModifier = GlanceModifier) {
+fun SmallWidgetLayout(
+    date: LunarDateResponse,
+    modifier: GlanceModifier = GlanceModifier,
+    appearance: WidgetAppearance = WidgetAppearance(),
+    interactive: Boolean = true,
+) {
     Box(
         modifier = modifier
             .fillMaxSize()
             .cornerRadius(100.dp)
-            // 使用 XML Drawable 作为背景，系统底层绘制圆角更早更稳定
-            .background(ImageProvider(R.drawable.widget_gradient_background))
+            .capsuleBackground(appearance, LocalSize.current)
             .padding(horizontal = 14.dp, vertical = 10.dp)
-            .clickable(actionRunCallback<RefreshAction>()),
+            .refreshOnClick(interactive),
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            text = date.lunarDate,
+            text = appearance.compactText(date),
+            maxLines = if (appearance.firstLine.isNotBlank() || appearance.secondLine.isNotBlank()) 1 else Int.MAX_VALUE,
             style = TextStyle(
-                color = GlanceTheme.colors.onSurface,
+                color = appearance.capsuleTextColor(),
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Medium,
             )
@@ -226,9 +241,16 @@ fun SmallWidgetLayout(date: LunarDateResponse, modifier: GlanceModifier = Glance
 fun MediumWidgetLayout(
     date: LunarDateResponse?,
     customBitmap: Bitmap?,
-    modifier: GlanceModifier = GlanceModifier
+    modifier: GlanceModifier = GlanceModifier,
+    appearance: WidgetAppearance = WidgetAppearance(),
+    interactive: Boolean = true,
 ) {
-    // 头像边长（正方形）：在胶囊内容高度基础上再上下各收进 1.5dp。
+    val lines = appearance.displayLines(date)
+    val capsuleSize = DpSize(
+        LocalSize.current.width - OUTER_HORIZONTAL_PADDING * 2,
+        LocalSize.current.height - OUTER_VERTICAL_PADDING * 2,
+    )
+    // 头像边长在胶囊内容高度基础上再上下各收进 1.5dp。
     val avatarSize = (
         LocalSize.current.height
             - OUTER_VERTICAL_PADDING * 2
@@ -251,7 +273,7 @@ fun MediumWidgetLayout(
         modifier = modifier
             .fillMaxSize()
             .background(Color.Transparent)
-            .padding(horizontal = 12.dp, vertical = OUTER_VERTICAL_PADDING),
+            .padding(horizontal = OUTER_HORIZONTAL_PADDING, vertical = OUTER_VERTICAL_PADDING),
         verticalAlignment = Alignment.CenterVertically,
         horizontalAlignment = Alignment.Start,
     ) {
@@ -261,10 +283,7 @@ fun MediumWidgetLayout(
             modifier = modifier
                 .fillMaxSize()
                 .cornerRadius(100.dp) // <-- 显式设置圆角以裁剪点击水波纹
-                // GlanceTheme.colors.widgetBackground 本质上通常映射到系统的 Surface Color 或者定义的 Widget Background Color，
-                // 由于 Glance 暂不支持直接传入 Compose Brush 来绘制渐变，
-                // 我们通过一个带有 gradient 渐变的 XML drawable 来实现渐变效果。
-                .background(ImageProvider(R.drawable.widget_gradient_background))
+                .capsuleBackground(appearance, capsuleSize)
                 // 分别控制水平和垂直边距，使胶囊收紧时不改变头像和文字大小。
                 .padding(
                     start = CONTENT_START_MARGIN,
@@ -272,7 +291,7 @@ fun MediumWidgetLayout(
                     end = CONTENT_END_MARGIN,
                     bottom = CONTENT_VERTICAL_MARGIN
                 )
-                .clickable(actionRunCallback<RefreshAction>()),
+                .refreshOnClick(interactive),
             verticalAlignment = Alignment.CenterVertically,
             horizontalAlignment = Alignment.Start,
         ) {
@@ -312,9 +331,9 @@ fun MediumWidgetLayout(
             ) {
                 // 第一行：农历年，或空态固定文案。
                 Text(
-                    text = date?.lunarYear ?: "常能遣其欲而心自静，",
+                    text = lines.first,
                     style = TextStyle(
-                        color = GlanceTheme.colors.onSurface,
+                        color = appearance.capsuleTextColor(),
                         fontSize = textFontSize,
                         fontWeight = FontWeight.Bold,
                     ),
@@ -325,9 +344,9 @@ fun MediumWidgetLayout(
 
                 // 第二行：农历月日，或空态固定文案。
                 Text(
-                    text = date?.lunarDate ?: "澄其心而神自清。",
+                    text = lines.second,
                     style = TextStyle(
-                        color = GlanceTheme.colors.onSurface,
+                        color = appearance.capsuleTextColor(),
                         fontSize = textFontSize,
                         fontWeight = FontWeight.Bold,
                     ),
@@ -354,9 +373,15 @@ fun MediumWidgetLayout(
 fun MaxWidgetLayout(
     date: LunarDateResponse,
     customBitmap: Bitmap?,
-    modifier: GlanceModifier = GlanceModifier
+    modifier: GlanceModifier = GlanceModifier,
+    appearance: WidgetAppearance = WidgetAppearance(),
+    interactive: Boolean = true,
 ) {
-    // 头像边长（正方形）：在胶囊内容高度基础上再上下各收进 1.5dp。
+    val capsuleSize = DpSize(
+        LocalSize.current.width - OUTER_HORIZONTAL_PADDING * 2,
+        LocalSize.current.height - OUTER_VERTICAL_PADDING * 2,
+    )
+    // 头像边长在胶囊内容高度基础上再上下各收进 1.5dp。
     val avatarSize = (
         LocalSize.current.height
             - OUTER_VERTICAL_PADDING * 2
@@ -379,7 +404,7 @@ fun MaxWidgetLayout(
         modifier = modifier
             .fillMaxSize()
             .background(Color.Transparent)
-            .padding(horizontal = 12.dp, vertical = OUTER_VERTICAL_PADDING),
+            .padding(horizontal = OUTER_HORIZONTAL_PADDING, vertical = OUTER_VERTICAL_PADDING),
         verticalAlignment = Alignment.CenterVertically,
         horizontalAlignment = Alignment.Start,
     ) {
@@ -389,10 +414,7 @@ fun MaxWidgetLayout(
             modifier = modifier
                 .fillMaxSize()
                 .cornerRadius(100.dp) // <-- 显式设置圆角以裁剪点击水波纹
-                // GlanceTheme.colors.widgetBackground 本质上通常映射到系统的 Surface Color 或者定义的 Widget Background Color，
-                // 由于 Glance 暂不支持直接传入 Compose Brush 来绘制渐变，
-                // 我们通过一个带有 gradient 渐变的 XML drawable 来实现渐变效果。
-                .background(ImageProvider(R.drawable.widget_gradient_background))
+                .capsuleBackground(appearance, capsuleSize)
                 // 分别控制水平和垂直边距，使胶囊收紧时不改变头像和文字大小。
                 .padding(
                     start = CONTENT_START_MARGIN,
@@ -400,7 +422,7 @@ fun MaxWidgetLayout(
                     end = CONTENT_END_MARGIN,
                     bottom = CONTENT_VERTICAL_MARGIN
                 )
-                .clickable(actionRunCallback<RefreshAction>()),
+                .refreshOnClick(interactive),
             verticalAlignment = Alignment.CenterVertically,
             horizontalAlignment = Alignment.Start,
         ) {
@@ -445,9 +467,9 @@ fun MaxWidgetLayout(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = date.lunarDate + "，" +date.lunarYear,
+                        text = appearance.firstLine.ifBlank { date.lunarDate + "，" + date.lunarYear },
                         style = TextStyle(
-                            color = GlanceTheme.colors.onSurface,
+                            color = appearance.capsuleTextColor(),
                             fontSize = textFontSize,
                             fontWeight = FontWeight.Bold,
                         ),
@@ -459,7 +481,7 @@ fun MaxWidgetLayout(
                     Text(
                         text = date.lunarDate,
                         style = TextStyle(
-                            color = GlanceTheme.colors.onSurface,
+                            color = appearance.capsuleTextColor(),
                             fontSize = textFontSize,
                             fontWeight = FontWeight.Bold,
                         ),
@@ -475,9 +497,9 @@ fun MaxWidgetLayout(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "人心好静，而欲牵之",
+                        text = appearance.secondLine.ifBlank { "人心好静，而欲牵之" },
                         style = TextStyle(
-                            color = GlanceTheme.colors.onSurface,
+                            color = appearance.capsuleTextColor(),
                             fontSize = textFontSize,
                             fontWeight = FontWeight.Bold,
                         ),
@@ -489,7 +511,7 @@ fun MaxWidgetLayout(
                     Text(
                         text = "而心扰之",
                         style = TextStyle(
-                            color = GlanceTheme.colors.onSurface,
+                            color = appearance.capsuleTextColor(),
                             fontSize = textFontSize,
                             fontWeight = FontWeight.Bold,
                         ),

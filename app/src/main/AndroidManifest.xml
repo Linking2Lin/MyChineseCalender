@@ -31,6 +31,9 @@
             </intent-filter>
         </activity>
 
+        <activity android:name=".WidgetAppearanceActivity" android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+
         <!-- 保留 Glance 标准接收器入口；布局与缩放配置通过 provider XML 暴露给桌面。 -->
         <receiver android:name="lins.applications.appwidget.MyAppWidgetReceiver"
             android:exported="false"

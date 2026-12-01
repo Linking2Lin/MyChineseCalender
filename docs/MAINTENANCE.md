@@ -10,6 +10,7 @@
 | [MainActivity](../app/src/main/java/lins/applications/mychinesecalender/MainActivity.kt) | 装配页面与 ViewModel，STARTED 时检查日期并尝试组件同步 |
 | [MainViewModel](../app/src/main/java/lins/applications/mychinesecalender/MainViewModel.kt) | 选择今天、管理加载/订阅、取消旧日期请求，独立维护诗词状态 |
 | [MainContent](../app/src/main/java/lins/applications/mychinesecalender/ui/content/MainContent.kt) | 页面状态订阅、照片选择器与纯展示组件，业务请求通过回调进入 ViewModel |
+| [WidgetAppearanceActivity](../app/src/main/java/lins/applications/mychinesecalender/WidgetAppearanceActivity.kt) | 首页「文案与背景」的入口，读取已保存外观，确认后持久化并更新所有组件 |
 | [MyAppWidgetReceiver](../Appwidget/src/main/java/lins/applications/appwidget/MyAppWidgetReceiver.kt) | 桌面组件添加、更新、删除生命周期，协调后台任务并保留 Glance 父类处理 |
 | [MyAppWidget](../Appwidget/src/main/java/lins/applications/appwidget/MyAppWidget.kt) | 订阅日期、仓库和头像版本，组合实际尺寸的组件内容 |
 
@@ -41,11 +42,17 @@
 
 Glance 点击只等待 WorkManager 确认入队。由 [SyncDateWorker](../Appwidget/src/main/java/lins/applications/appwidget/worker/SyncDateWorker.kt) 调用 [WidgetDataSyncHelper](../Appwidget/src/main/java/lins/applications/appwidget/helper/WidgetDataSyncHelper.kt) 加载当天数据。命中缓存时更新全部组件一次。需要联网时，仓库通过 `onFetchStarted` 先请求更新展示，网络结束后再更新结果。请求期间跨日会补查新日期。自动任务成功后尽力预取明天，手动任务完成当天刷新即结束。
 
-Glance 活跃会话不能依靠重复调用 `update` 一定重进 `provideGlance`。新会话先读取本地头像和当天仓库首值来初始化首帧，避免点击后先显示空态；日期与头像随后仍在 `provideContent` 内持续收集，换日使用 `flatMapLatest` 切换日期订阅。新增状态也应进入这条可观察链路，而不是只在入口读取一次。
+Glance 新会话读取当天缓存、头像和已保存外观作为首帧。在 `provideContent` 中持续收集这些数据，活跃会话可以立即收到外观变更。换日时由 `flatMapLatest` 切换日期订阅。
 
 `WidgetUpdateResult` 表示应用侧更新请求的结果，不代表宿主已经绘制完成。单实例失败继续处理其他实例，枚举失败单独记整体失败。系统省电、强行停止和宿主行为仍可能延迟显示，计算正确不等于零点准时刷新。
 
-小组件沿用现有精调布局。所有尺寸的空态复用中等布局与头像，两行文字为“常能遣其欲而心自静，”和“澄其心而神自清。”。入口与布局常量在 [MyAppWidget](../Appwidget/src/main/java/lins/applications/appwidget/MyAppWidget.kt)，另见 [Provider 配置](../Appwidget/src/main/res/xml/my_app_widget_info.xml) 和 [Debug 预览](../Appwidget/src/debug/java/lins/applications/appwidget/WidgetPreviews.kt)。胶囊边距、头像比例、字号公式、文字顺序、对齐和尺寸分支均属于已确认的视觉设计，逻辑修复与注释维护不得顺带调整。只有用户明确要求改外观时才修改这些参数。预览源码留在 `src/debug`，其依赖不进入 Release。
+小组件沿用已有胶囊边距、头像比例、字号和尺寸分支。空态在所有尺寸上复用中等布局与头像，每行单独采用已设置的文案或该行默认文字。真实桌面和编辑页预览共用 [WidgetContent](../Appwidget/src/main/java/lins/applications/appwidget/MyAppWidget.kt)。[IDE 预览](../Appwidget/src/debug/java/lins/applications/appwidget/WidgetPreviews.kt) 独立位于 `src/debug`。
+
+两行文字、背景模式和渐变两端的 ARGB 色值由 [WidgetAppearanceStore](../Appwidget/src/main/java/lins/applications/appwidget/appearance/WidgetAppearanceStore.kt) 在一个 DataStore 事务中提交，所有桌面实例共享。默认背景有日夜资源。自定义渐变始终从存储的两个整数绘制，零也是有效色值。「使用当前系统配色」只在点击时读取当前系统主色与辅助色，写入编辑草稿。应用主题偏好单独保存。
+
+升级旧版 `SYSTEM` 设置时，已有完整色对就保留两端原值（含透明度）。缺少完整色对时，首次迁移取当时的系统色并保存为自定义渐变。后续启动、换壁纸和切换日夜均复用已保存的色值。
+
+[设置页](../app/src/main/java/lins/applications/mychinesecalender/ui/content/WidgetAppearanceEditor.kt) 保存可恢复的编辑草稿。预览仅在页内生成禁用点击动作的 RemoteViews，确认按钮负责提交。添加新外观字段时应同时覆盖默认、草稿、持久化与桌面渲染。
 
 阅读展示代码时注意两个容易误判的地方：正式入口的大尺寸分支当前调用 `MediumWidgetLayout`，保留的 `MaxWidgetLayout` 由独立预览直接调用；中等布局没有额外的两行间隔 `Spacer`，但字号公式仍扣除 `TEXT_LINE_SPACING` 的 4dp 预算。这是当前实现，不应通过“修正注释与公式不一致”顺手改变布局。
 

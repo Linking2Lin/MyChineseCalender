@@ -1,6 +1,8 @@
 package lins.applications.mychinesecalender.ui.content
 
 import android.content.res.Configuration
+import android.content.Intent
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -18,13 +20,16 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -32,20 +37,26 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import java.io.IOException
 import java.time.LocalDate
+import kotlinx.coroutines.launch
 import lins.applications.mychinesecalender.MainViewModel
 import lins.applications.mychinesecalender.R
+import lins.applications.mychinesecalender.WidgetAppearanceActivity
+import lins.applications.mychinesecalender.ui.theme.AppColorPreference
 import lins.applications.mychinesecalender.ui.theme.MyChineseCalendarTheme
 import lins.applications.mychinesecalender.util.WidgetImageManager
 import lins.libs.module_base.data.DateLoadResult
@@ -56,12 +67,14 @@ import lins.libs.module_poem.model.PoemResponse
  * 有状态页面入口：随生命周期订阅 ViewModel，处理图片选择器，将数据与事件交给纯展示组件。
  * 不在重组期间直接刷新网络/数据库，避免频繁重组产生重复副作用。
  * @param viewModel 页面状态与业务回调的持有者；界面只订阅数据，不在重组中直接联网。
+ * @param followSystemColors 当前是否使用系统动态配色。
  * @param modifier 调用方提供的布局修饰符，继续叠加原有约束，不改写既定间距和尺寸。
  * @return Unit；组合页面并连接状态订阅、刷新回调和照片选择器。
  */
 @Composable
 fun MainContent(
     viewModel: MainViewModel,
+    followSystemColors: Boolean,
     modifier: Modifier = Modifier
 ) {
     // 页面活跃时收集数据，停止时暂停 UI 收集；后台数据加载由 ViewModel/仓库自行管理。
@@ -106,20 +119,47 @@ fun MainContent(
             poemError = poemError,
             poem = poem,
             isPoemLoading = isPoemLoading,
-            onRefreshPoem = { viewModel.fetchPoem() }
+            onRefreshPoem = { viewModel.fetchPoem() },
+            colorPreference = { AppColorSwitch(followSystemColors) }
         )
 
-        // 右下角浮动按钮：用于更换 widget 自定义头像。
-        FloatingActionButton(
-            onClick = {
-                shouldLaunchPicker = true
-            },
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(16.dp)
+        Row(
+            modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(painter = painterResource(R.drawable.ic_image), contentDescription = "自定义组件图片")
+            ExtendedFloatingActionButton(
+                onClick = { context.startActivity(Intent(context, WidgetAppearanceActivity::class.java)) }
+            ) { Text("文案与背景") }
+            FloatingActionButton(onClick = { shouldLaunchPicker = true }) {
+                Icon(painter = painterResource(R.drawable.ic_image), contentDescription = "自定义组件图片")
+            }
         }
+    }
+}
+
+@Composable
+internal fun AppColorSwitch(enabled: Boolean) {
+    val context = LocalContext.current.applicationContext
+    val scope = rememberCoroutineScope()
+    Row(
+        modifier = Modifier.fillMaxWidth().toggleable(
+            value = enabled,
+            role = Role.Switch,
+            onValueChange = { selected ->
+                scope.launch {
+                    try {
+                        AppColorPreference.save(context, selected)
+                    } catch (e: IOException) {
+                        Toast.makeText(context, "配色设置保存失败，请重试", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            },
+        ).padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("应用跟随系统配色", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+        Switch(checked = enabled, onCheckedChange = null)
     }
 }
 
@@ -134,6 +174,7 @@ fun MainContent(
  * @param calendarState 查询日期、数据、加载和错误状态；决定原有状态提示及数据可见性。
  * @param onRefreshCalendar 手动刷新黄历的回调，交给 ViewModel 处理重复请求和缓存策略。
  * @param poemError 最近一次诗词请求是否失败，驱动原有错误提示。
+ * @param colorPreference 首页的应用配色设置。
  * @return Unit；根据传入状态组合黄历、诗词、宜忌和状态提示。
  */
 @Composable
@@ -146,6 +187,7 @@ fun MainContentStateless(
     calendarState: DateLoadResult<CHNDate> = DateLoadResult(LocalDate.now(), data),
     onRefreshCalendar: () -> Unit = {},
     poemError: Boolean = false,
+    colorPreference: @Composable () -> Unit = {},
 ) {
     // 这是页面的“纯展示层”：只接收数据和事件，不持有额外业务状态。
     // 这样未来如果你想做页面重构，只需要替换 UI 结构，不需要动数据层。
@@ -169,6 +211,7 @@ fun MainContentStateless(
             Text(message, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
             TextButton(onClick = onRefreshCalendar, enabled = !calendarState.loading) { Text("刷新黄历") }
         }
+        colorPreference()
         if (calendarState.data != null) MainDateCard(data = data)
         PoemCard(poem = poem, isLoading = isPoemLoading, onRefresh = onRefreshPoem)
         if (poemError) Text("诗词更新失败，点击诗词卡片重试", style = MaterialTheme.typography.bodyMedium)

@@ -57,6 +57,6 @@ dependencies {
 
     // 即时与周期任务都由 WidgetScheduler 统一安排，任务入口为 SyncDateWorker。
     implementation(libs.androidx.work.runtime.ktx)
-
+    implementation(libs.androidx.datastore.preferences)
 
 }

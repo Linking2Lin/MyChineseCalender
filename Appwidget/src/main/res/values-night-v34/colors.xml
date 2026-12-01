@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="widget_system_primary">@android:color/system_primary_dark</color>
+    <color name="widget_system_secondary">@android:color/system_secondary_dark</color>
+</resources>

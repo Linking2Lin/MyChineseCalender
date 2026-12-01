@@ -55,6 +55,7 @@ dependencies {
     implementation(libs.androidx.material3)
     // 页面按生命周期收集 StateFlow，防止后台页面持续进行不必要的 UI 收集。
     implementation(libs.androidx.lifecycle.runtime.compose)
+    implementation(libs.androidx.datastore.preferences)
     implementation(project(":Appwidget"))
     implementation(libs.glance)
 
