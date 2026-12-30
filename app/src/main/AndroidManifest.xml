@@ -34,16 +34,27 @@
         <activity android:name=".WidgetAppearanceActivity" android:exported="false"
             android:windowSoftInputMode="adjustResize" />
 
-        <!-- 保留 Glance 标准接收器入口；布局与缩放配置通过 provider XML 暴露给桌面。 -->
+        <!-- 保留原组件的接收器名称，已添加的实例继续使用 One UI 8.5 布局。 -->
         <receiver android:name="lins.applications.appwidget.MyAppWidgetReceiver"
             android:exported="false"
-            >
+            android:label="@string/widget_label_one_ui_8_5">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
                 android:resource="@xml/my_app_widget_info" />
+        </receiver>
+
+        <receiver android:name="lins.applications.appwidget.OneUi9AppWidgetReceiver"
+            android:exported="false"
+            android:label="@string/widget_label_one_ui_9">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/one_ui_9_app_widget_info" />
         </receiver>
 
         <!--

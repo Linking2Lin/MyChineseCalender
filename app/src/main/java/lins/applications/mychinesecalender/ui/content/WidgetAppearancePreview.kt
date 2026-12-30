@@ -8,12 +8,16 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -23,6 +27,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -38,8 +43,10 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import lins.applications.appwidget.WidgetContent
 import lins.applications.appwidget.WidgetImages
+import lins.applications.appwidget.WidgetLayout
 import lins.applications.appwidget.appearance.WidgetAppearance
 import lins.applications.appwidget.data.CalendarRepositories
+import lins.applications.mychinesecalender.R
 import lins.libs.module_base.Logger
 import lins.libs.module_base.time.CalendarDates
 
@@ -48,6 +55,23 @@ import lins.libs.module_base.time.CalendarDates
 @Composable
 internal fun WidgetAppearancePreview(appearance: WidgetAppearance) {
     val context = LocalContext.current
+    // 只切换当前页面的预览。桌面实例由各自的 receiver 决定布局，保存外观时不写入此选择。
+    var layout by rememberSaveable { mutableStateOf(WidgetLayout.ONE_UI_8_5) }
+    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+        WidgetLayout.entries.forEachIndexed { index, option ->
+            SegmentedButton(
+                selected = layout == option,
+                onClick = { layout = option },
+                shape = SegmentedButtonDefaults.itemShape(index, WidgetLayout.entries.size),
+            ) {
+                val label = when (option) {
+                    WidgetLayout.ONE_UI_8_5 -> R.string.widget_label_one_ui_8_5
+                    WidgetLayout.ONE_UI_9 -> R.string.widget_label_one_ui_9
+                }
+                Text(stringResource(label))
+            }
+        }
+    }
     val dates = remember(context) {
         val repository = CalendarRepositories.get(context).lunar
         CalendarDates.changes().flatMapLatest(repository::observe)
@@ -77,12 +101,12 @@ internal fun WidgetAppearancePreview(appearance: WidgetAppearance) {
         val size = DpSize(maxWidth, maxHeight)
         var views by remember { mutableStateOf<RemoteViews?>(null) }
         var unavailable by remember { mutableStateOf(false) }
-        LaunchedEffect(size, appearance, date, bitmap, configuration) {
+        LaunchedEffect(size, appearance, date, bitmap, configuration, layout) {
             // 合并快速键入或拖动色值产生的中间帧，保留上一个预览直到新帧就绪。
             delay(80)
             try {
                 views = renderer.compose(context, size) {
-                    WidgetContent(date, bitmap, appearance, interactive = false)
+                    WidgetContent(date, bitmap, appearance, interactive = false, layout = layout)
                 }.remoteViews
                 unavailable = false
             } catch (e: CancellationException) {

@@ -3,10 +3,10 @@ package lins.applications.appwidget.helper
 import kotlinx.coroutines.CancellationException
 
 /**
- * Glance 更新请求的统计。total 是枚举到的实例数；上层枚举失败时也可记录一次整体 failures。
+ * Glance 更新请求的统计。两个入口分别枚举和更新，最后合并计数。
  * 零实例且零失败视为无需更新的成功，不能据此推断桌面上存在或已经显示小组件。
- * @param total 本次枚举到并尝试更新的实例数，枚举失败时为 0。
- * @param failures 实例更新失败次数；枚举整体失败使用 1 作为失败标记。
+ * @param total 本次枚举到并尝试更新的实例数。
+ * @param failures 实例更新失败次数加上枚举失败的入口数。
  */
 data class WidgetUpdateResult(val total: Int, val failures: Int) {
     /** 没有记录到更新失败时为 true；不代表宿主已绘制，也不要求存在实例。 */

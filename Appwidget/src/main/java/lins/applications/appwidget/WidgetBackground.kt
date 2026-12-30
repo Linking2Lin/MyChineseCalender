@@ -28,10 +28,28 @@ private val WidgetAppearance.customGradient: WidgetGradient?
 
 /** 自定义背景只读取已保存的 ARGB；默认背景由宿主按日夜资源绘制。 */
 @Composable
-internal fun GlanceModifier.capsuleBackground(appearance: WidgetAppearance, size: DpSize): GlanceModifier {
+internal fun GlanceModifier.capsuleBackground(
+    appearance: WidgetAppearance,
+    size: DpSize,
+    layout: WidgetLayout = WidgetLayout.ONE_UI_8_5,
+): GlanceModifier {
     val gradient = appearance.customGradient ?: return background(ImageProvider(R.drawable.widget_gradient_background))
-    val bitmap = remember(gradient, size) { drawGradient(gradient, size) }
+    val bitmap = if (layout == WidgetLayout.ONE_UI_9) {
+        // 色带只提供纵向颜色。Glance 的 cornerRadius 在宿主实际尺寸下裁剪背景和点击水波纹。
+        remember(gradient) { drawGradientStrip(gradient) }
+    } else {
+        remember(gradient, size) { drawGradient(gradient, size) }
+    }
     return background(ImageProvider(bitmap), contentScale = ContentScale.FillBounds)
+}
+
+private fun drawGradientStrip(gradient: WidgetGradient): Bitmap {
+    val strip = createBitmap(1, 256, Bitmap.Config.ARGB_8888)
+    val paint = Paint().apply {
+        shader = LinearGradient(0f, 0f, 0f, strip.height.toFloat(), gradient.top, gradient.bottom, Shader.TileMode.CLAMP)
+    }
+    Canvas(strip).drawPaint(paint)
+    return strip
 }
 
 @Composable

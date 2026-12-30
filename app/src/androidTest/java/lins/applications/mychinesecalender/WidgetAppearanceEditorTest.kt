@@ -30,6 +30,7 @@ import lins.applications.appwidget.appearance.WidgetAppearance
 import lins.applications.appwidget.appearance.WidgetGradient
 import lins.applications.appwidget.appearance.formatWidgetArgb
 import lins.applications.mychinesecalender.ui.content.WidgetAppearanceEditor
+import lins.applications.mychinesecalender.ui.content.WidgetAppearancePreview
 import lins.applications.mychinesecalender.ui.theme.MyChineseCalendarTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -42,6 +43,23 @@ class WidgetAppearanceEditorTest {
     @get:Rule val ui = createComposeRule()
 
     private fun field(label: String) = ui.onNode(hasSetTextAction() and hasText(label))
+
+    @Test fun switchingPreviewKeepsTheSharedAppearanceUnchanged() {
+        val initial = WidgetAppearance("山色", "清风")
+        var committed: WidgetAppearance? = null
+        ui.setContent {
+            MaterialTheme {
+                WidgetAppearanceEditor(initial, false, null, { committed = it }, {}) {
+                    WidgetAppearancePreview(it)
+                }
+            }
+        }
+        ui.onNodeWithText("农历 · One UI 8.5").assertIsSelected()
+        ui.onNodeWithText("农历 · One UI 9").performClick().assertIsSelected()
+        ui.runOnIdle { assertNull(committed) }
+        ui.onNodeWithText("确认保存").performClick()
+        ui.runOnIdle { assertEquals(initial, committed) }
+    }
 
     @Test fun draftsAndIncompleteColorsSurviveRestorationUntilConfirmed() {
         var committed: WidgetAppearance? = null

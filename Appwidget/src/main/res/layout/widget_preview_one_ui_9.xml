@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 静态样例按 3×1 下 91.5dp 的胶囊高度标定，行中心距与 OneUi9DateLines 一致。 -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:layout_gravity="center_vertical"
+    android:layout_marginStart="5dp"
+    android:layout_marginEnd="5dp"
+    android:layout_marginTop="1.25dp"
+    android:layout_marginBottom="1.25dp"
+    android:background="@drawable/widget_gradient_background"
+    android:gravity="center_vertical"
+    android:orientation="horizontal"
+    android:padding="11dp"
+    tools:ignore="HardcodedText">
+
+    <ImageView
+        android:layout_width="71.5dp"
+        android:layout_height="71.5dp"
+        android:contentDescription="@null"
+        android:scaleType="centerCrop"
+        android:src="@mipmap/ic_launcher_round" />
+
+    <LinearLayout
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="10dp"
+        android:paddingTop="4dp"
+        android:orientation="vertical">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="30.5dp"
+            android:gravity="center_vertical"
+            android:includeFontPadding="false"
+            android:autoSizeTextType="uniform"
+            android:autoSizeMaxTextSize="25.4sp"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:text="丙午年，馬"
+            android:textColor="#333333"
+            android:textSize="25.4sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="30.5dp"
+            android:gravity="center_vertical"
+            android:includeFontPadding="false"
+            android:autoSizeTextType="uniform"
+            android:autoSizeMaxTextSize="25.4sp"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:text="二月十三"
+            android:textColor="#333333"
+            android:textSize="25.4sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+</LinearLayout>

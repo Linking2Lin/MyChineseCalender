@@ -1,3 +1,5 @@
 <resources>
     <string name="app_name">MyChineseCalendar</string>
+    <string name="widget_label_one_ui_8_5">农历 · One UI 8.5</string>
+    <string name="widget_label_one_ui_9">农历 · One UI 9</string>
 </resources>

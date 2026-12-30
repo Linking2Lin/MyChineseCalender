@@ -44,9 +44,11 @@ Glance 点击只等待 WorkManager 确认入队。由 [SyncDateWorker](../Appwid
 
 Glance 新会话读取当天缓存、头像和已保存外观作为首帧。在 `provideContent` 中持续收集这些数据，活跃会话可以立即收到外观变更。换日时由 `flatMapLatest` 切换日期订阅。
 
-`WidgetUpdateResult` 表示应用侧更新请求的结果，不代表宿主已经绘制完成。单实例失败继续处理其他实例，枚举失败单独记整体失败。系统省电、强行停止和宿主行为仍可能延迟显示，计算正确不等于零点准时刷新。
+[WidgetInstances](../Appwidget/src/main/java/lins/applications/appwidget/helper/WidgetInstances.kt) 按接收器分别查询系统实例，用对应的 Glance 类更新。One UI 8.5 保留 `MyAppWidgetReceiver` 和 `MyAppWidget` 的身份，One UI 9 使用 `OneUi9AppWidgetReceiver` 和 `OneUi9AppWidget`。两版共用调度。任一接收器收到 `onDisabled` 时，都会检查两个入口是否还有实例，全部移除后才取消任务。
 
-小组件沿用已有胶囊边距、头像比例、字号和尺寸分支。空态在所有尺寸上复用中等布局与头像，每行单独采用已设置的文案或该行默认文字。真实桌面和编辑页预览共用 [WidgetContent](../Appwidget/src/main/java/lins/applications/appwidget/MyAppWidget.kt)。[IDE 预览](../Appwidget/src/debug/java/lins/applications/appwidget/WidgetPreviews.kt) 独立位于 `src/debug`。
+`WidgetUpdateResult` 汇总两个入口的更新请求。每个实例更新失败或每个入口枚举失败各计一次，其他实例继续更新。系统省电、强行停止和桌面宿主仍可能延迟实际绘制。
+
+真实桌面和编辑页预览共用 [WidgetContent](../Appwidget/src/main/java/lins/applications/appwidget/MyAppWidget.kt)。添加时手选入口，预览切换仅保存在页面状态。两行胶囊按 `WidgetLayout` 选用外侧留白，One UI 8.5 左右各 12dp、上下各 8dp，One UI 9 左右各 9dp、上下各 5.25dp。空态沿用对应入口的两行布局和头像。宽度小于 100dp 且有日期时共用原单行布局。[IDE 预览](../Appwidget/src/debug/java/lins/applications/appwidget/WidgetPreviews.kt) 独立位于 `src/debug`。
 
 两行文字、背景模式和渐变两端的 ARGB 色值由 [WidgetAppearanceStore](../Appwidget/src/main/java/lins/applications/appwidget/appearance/WidgetAppearanceStore.kt) 在一个 DataStore 事务中提交，所有桌面实例共享。默认背景有日夜资源。自定义渐变始终从存储的两个整数绘制，零也是有效色值。「使用当前系统配色」只在点击时读取当前系统主色与辅助色，写入编辑草稿。应用主题偏好单独保存。
 
@@ -54,7 +56,9 @@ Glance 新会话读取当天缓存、头像和已保存外观作为首帧。在 
 
 [设置页](../app/src/main/java/lins/applications/mychinesecalender/ui/content/WidgetAppearanceEditor.kt) 保存可恢复的编辑草稿。预览仅在页内生成禁用点击动作的 RemoteViews，确认按钮负责提交。添加新外观字段时应同时覆盖默认、草稿、持久化与桌面渲染。
 
-阅读展示代码时注意两个容易误判的地方：正式入口的大尺寸分支当前调用 `MediumWidgetLayout`，保留的 `MaxWidgetLayout` 由独立预览直接调用；中等布局没有额外的两行间隔 `Spacer`，但字号公式仍扣除 `TEXT_LINE_SPACING` 的 4dp 预算。这是当前实现，不应通过“修正注释与公式不一致”顺手改变布局。
+两版正式入口的大尺寸都复用 `MediumWidgetLayout`，`MaxWidgetLayout` 仅供独立预览。One UI 8.5 沿用原字号公式，扣除 `TEXT_LINE_SPACING` 的 4dp 预算，两行之间没有 `Spacer`。One UI 9 的 `OneUi9DateLines` 让两行分别在等高区域内居中。按 3×1 参考尺寸和 0.8 倍字体缩放，字号约 25.4sp，行中心距约 30.5dp。字体放大时，两行可占胶囊高度的 90%。外侧留白与头像尺寸独立计算。
+
+One UI 9 的[自定义背景](../Appwidget/src/main/java/lins/applications/appwidget/WidgetBackground.kt)只生成纵向渐变色带，圆角由宿主按实际大小裁剪。One UI 8.5 保留位图中的圆角。用软件 Canvas 测试 9 版时需单独检查宿主的裁剪轮廓，实际边缘可用硬件加速窗口的 PixelCopy 验证。
 
 ## 4. 头像与诗词
 
@@ -77,6 +81,7 @@ Glance 新会话读取当天缓存、头像和已保存外观作为首帧。在 
 | 修改前台加载或手动刷新 | `MainActivity`、`MainViewModel`、`MainContent` | `MainViewModelTest` 覆盖读缓存期间的强刷合并、在途联网请求复用、跨日取消与错误保留 |
 | 修改日期或后台时机 | `CalendarDates`、`WidgetScheduler`、`DateChangeReceiver`、`SyncDateWorker`、Manifest | `CalendarDatesTest`、`WidgetSyncTest`。设备上另行验证午夜、时区、重启、Doze 和删除最后一个组件 |
 | 修改图片处理；用户明确要求时修改布局 | `WidgetContent`、原有 Small/Medium/Max 布局、`ImageGeometry`、`WidgetImageManager`、`LatestImageWriter` | `WidgetBehaviorTest`、`AvatarGeometryTest`、`LatestImageWriterTest`。运行 `:app:connectedDebugAndroidTest` 验证全景图、EXIF 方向和旧头像 |
+| 修改桌面添加入口或版本布局 | 两个接收器、`WidgetLayout`、`WidgetInstances`、Manifest 和两份 Provider XML | `WidgetInstancesTest` 验证两版同时和单独存在时的刷新，`WidgetProviderTest` 检查入口，`WidgetRenderingTest` 检查实际边距与头像，`WidgetAppearanceEditorTest` 检查预览切换 |
 | 修改数据库结构 | `AppDataBase`、Entity、DAO、schemas | `DatabaseMigrationTest` 在设备上实际运行，验证 v2/v3 升级与重复数据保留策略 |
 | 修改主题 | `ui/theme`、页面语义配色、GlanceTheme | 页面与组件分别验证日/夜模式、大字体；二者主题入口不同 |
 | 修改发布或工具链 | 根/模块构建脚本、版本目录、ProGuard、CI | Debug/Release 均构建，核对反射入口及已有任务的持久化类名 |
@@ -138,7 +143,7 @@ Room 结构升级必须增加版本号并追加迁移，现有安装通过 `2→
 | [app Manifest](../app/src/main/AndroidManifest.xml) | 权限、Application、页面与接收器 | 三个库 Manifest 当前没有独立注册项 |
 | [应用 R8 规则](../app/proguard-rules.pro) | 最终 APK 压缩时保留框架入口 | 库的 `consumer-rules.pro` 随 AAR 传递；库自身的 `proguard-rules.pro` 作用范围不同 |
 | [构建 CI](../.github/workflows/android.yml) 和 [迁移 CI](../.github/workflows/room-migrations.yml) | Debug/Release、JVM 测试、Lint 和设备迁移 | 迁移工作流在 API 34 上执行 `:Module_Base:connectedDebugAndroidTest` |
-| [小组件 Provider](../Appwidget/src/main/res/xml/my_app_widget_info.xml) | 宿主尺寸、缩放和预览配置 | 与 Kotlin 布局参数共同构成外观约定，不在注释整理中调整 |
+| [One UI 8.5](../Appwidget/src/main/res/xml/my_app_widget_info.xml) / [One UI 9](../Appwidget/src/main/res/xml/one_ui_9_app_widget_info.xml) | 宿主尺寸、缩放和添加列表预览 | 两个入口各用一份静态预览，实际桌面按对应的 Kotlin 参数绘制 |
 | [小组件渐变](../Appwidget/src/main/res/drawable/widget_gradient_background.xml) / `values`、`values-night` | 背景绘制与日夜色值 | 页面主题与 Glance 使用不同入口，不能只看页面色板判断组件颜色 |
 | [备份规则](../app/src/main/res/xml/backup_rules.xml) / [数据提取规则](../app/src/main/res/xml/data_extraction_rules.xml) | 应用备份及设备迁移范围 | 与数据库文件名、头像路径和 Token 存储身份一起检查 |
 

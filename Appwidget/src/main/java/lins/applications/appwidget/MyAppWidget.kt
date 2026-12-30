@@ -7,6 +7,8 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -14,6 +16,7 @@ import androidx.glance.GlanceId
 import androidx.glance.GlanceModifier
 import androidx.glance.Image
 import androidx.glance.ImageProvider
+import androidx.glance.LocalContext
 import androidx.glance.LocalSize
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.GlanceAppWidget
@@ -59,6 +62,23 @@ import lins.libs.module_base.Logger
 import lins.libs.module_base.model.LunarDateResponse
 import lins.libs.module_base.time.CalendarDates
 
+/** 布局由桌面添加入口决定。原组件沿用 One UI 8.5 的类名，已添加的实例无需迁移。 */
+class MyAppWidget : CalendarAppWidget(WidgetLayout.ONE_UI_8_5) {
+    companion object {
+        val SMALL_SQUARE = DpSize(50.dp, 50.dp)
+        val HORIZONTAL_RECTANGLE = DpSize(100.dp, 100.dp)
+        val BIG_SQUARE = DpSize(250.dp, 100.dp)
+    }
+}
+
+class OneUi9AppWidget : CalendarAppWidget(WidgetLayout.ONE_UI_9)
+
+/** 两版各自的外侧留白，与文字排版独立。 */
+enum class WidgetLayout(val horizontalPadding: Dp, val verticalPadding: Dp) {
+    ONE_UI_8_5(12.dp, 8.dp),
+    ONE_UI_9(9.dp, 5.25.dp),
+}
+
 /**
  * 小组件展示入口，订阅共享仓库和头像版本，不直接请求接口或写数据库。
  *
@@ -67,7 +87,7 @@ import lins.libs.module_base.time.CalendarDates
  * 让已有组合能收到后续刷新。
  * 会话结束后进程内订阅也会停止，后台唤醒仍由 WidgetScheduler/WorkManager 负责。
  */
-class MyAppWidget : GlanceAppWidget() {
+abstract class CalendarAppWidget(internal val layout: WidgetLayout) : GlanceAppWidget() {
     // 保留原有 Exact 模式与尺寸分支，让 LocalSize 对应桌面的实际尺寸。
     override val sizeMode = SizeMode.Exact
 
@@ -107,28 +127,13 @@ class MyAppWidget : GlanceAppWidget() {
             val appearance by remember { appearances }.collectAsState(initialAppearance)
             // 网络失败时 data 仍可携带当天有效缓存；没有当天数据才进入空态。
             // 初次读取或重组期间也可能跨日，旧日期快照不能冒充今天。
-            WidgetContent(state.data.takeIf { state.date == CalendarDates.today() }, bitmap, appearance)
+            WidgetContent(state.data.takeIf { state.date == CalendarDates.today() }, bitmap, appearance, layout = layout)
         }
-    }
-
-    companion object {
-        // 保留用户已调好的尺寸分支；与下方原始布局一起维护，不在逻辑修复时修改视觉参数。
-        val SMALL_SQUARE = DpSize(50.dp, 50.dp)
-        val HORIZONTAL_RECTANGLE = DpSize(100.dp, 100.dp)
-        val BIG_SQUARE = DpSize(250.dp, 100.dp)
     }
 }
 
 /**
- * 外层透明容器的垂直 padding（上下各 8dp）。
- * 头像的自适应计算需要扣除它，因此抽成常量与 padding 保持同步。
- */
-private val OUTER_VERTICAL_PADDING = 8.dp
-private val OUTER_HORIZONTAL_PADDING = 12.dp
-
-/**
- * 胶囊内容区的上下内边距，每侧 10dp；头像和文字的高度计算同时扣除这两侧。
- * 它与外层边距共同影响内容可用高度，维护逻辑时不要单独调整其中一项。
+ * 两版头像尺寸和 One UI 8.5 的文字排版都按每侧 10dp 计算。
  */
 private val CONTENT_VERTICAL_MARGIN = 10.dp
 
@@ -152,8 +157,7 @@ private val AVATAR_VISUAL_INSET = 1.5.dp
 private val TEXT_AREA_VERTICAL_PADDING = 6.dp
 
 /**
- * 两行文字的间距预算，为既有字号公式提供 4dp 扣减值。
- * 大布局使用对应 Spacer；中等布局的 Spacer 当前停用，但公式仍保留这项预算。
+ * One UI 8.5 中等布局的字号预算，大尺寸独立预览同时将其用于 Spacer。
  */
 private val TEXT_LINE_SPACING = 4.dp
 
@@ -163,11 +167,12 @@ private val TEXT_LINE_SPACING = 4.dp
 
 /**
  * 数据来自按日仓库的持续订阅，失败时继续展示当天有效缓存；没有当天数据则展示空态。
- * 空态统一复用中等布局，仅替换两行文案；有数据时保留原有尺寸分支与布局参数。
+ * 空态统一复用所属版本的中等布局。单行小尺寸没有外层透明留白，两版共用。
  * @param date 待展示的农历模型；可空签名中的 null 采用原有空态，布局参数不变。
  * @param customBitmap 已读取的自定义头像；null 时沿用布局原有的默认头像。
  * @param appearance 已保存的外观或正在预览的草稿。
  * @param interactive 桌面实例启用点击刷新；设置页预览不生成点击动作。
+ * @param layout 桌面入口或预览指定的布局，与设备系统版本和全局外观设置无关。
  * @return Unit；向当前 Glance 组合发出原有尺寸分支或原有空态布局。
  */
 @Composable
@@ -176,12 +181,13 @@ fun WidgetContent(
     customBitmap: Bitmap?,
     appearance: WidgetAppearance = WidgetAppearance(),
     interactive: Boolean = true,
+    layout: WidgetLayout = WidgetLayout.ONE_UI_8_5,
 ) {
     if (date != null && LocalSize.current.width < MyAppWidget.HORIZONTAL_RECTANGLE.width) {
-        SmallWidgetLayout(date, appearance = appearance, interactive = interactive)
+        SmallWidgetLayout(date, appearance = appearance, interactive = interactive, layout = layout)
     } else {
         // 空态与正式大尺寸均沿用中等胶囊。
-        MediumWidgetLayout(date, customBitmap, appearance = appearance, interactive = interactive)
+        MediumWidgetLayout(date, customBitmap, appearance = appearance, interactive = interactive, layout = layout)
     }
 }
 
@@ -204,12 +210,13 @@ fun SmallWidgetLayout(
     modifier: GlanceModifier = GlanceModifier,
     appearance: WidgetAppearance = WidgetAppearance(),
     interactive: Boolean = true,
+    layout: WidgetLayout = WidgetLayout.ONE_UI_8_5,
 ) {
     Box(
         modifier = modifier
             .fillMaxSize()
             .cornerRadius(100.dp)
-            .capsuleBackground(appearance, LocalSize.current)
+            .capsuleBackground(appearance, LocalSize.current, layout)
             .padding(horizontal = 14.dp, vertical = 10.dp)
             .refreshOnClick(interactive),
         contentAlignment = Alignment.Center,
@@ -235,7 +242,8 @@ fun SmallWidgetLayout(
  * @param date 待展示的农历模型；可空签名中的 null 采用原有空态，布局参数不变。
  * @param customBitmap 已读取的自定义头像；null 时沿用布局原有的默认头像。
  * @param modifier 调用方提供的布局修饰符，继续叠加原有约束，不改写既定间距和尺寸。
- * @return Unit；组合原有中等胶囊视图，date 为空时仅使用既有空态文案。
+ * @param layout 使用对应入口的外边距，内部内容尺寸随胶囊可用高度变化。
+ * @return Unit；组合中等胶囊视图，date 为空时仅使用既有空态文案。
  */
 @Composable
 fun MediumWidgetLayout(
@@ -244,36 +252,24 @@ fun MediumWidgetLayout(
     modifier: GlanceModifier = GlanceModifier,
     appearance: WidgetAppearance = WidgetAppearance(),
     interactive: Boolean = true,
+    layout: WidgetLayout = WidgetLayout.ONE_UI_8_5,
 ) {
     val lines = appearance.displayLines(date)
     val capsuleSize = DpSize(
-        LocalSize.current.width - OUTER_HORIZONTAL_PADDING * 2,
-        LocalSize.current.height - OUTER_VERTICAL_PADDING * 2,
+        LocalSize.current.width - layout.horizontalPadding * 2,
+        LocalSize.current.height - layout.verticalPadding * 2,
     )
     // 头像边长在胶囊内容高度基础上再上下各收进 1.5dp。
-    val avatarSize = (
-        LocalSize.current.height
-            - OUTER_VERTICAL_PADDING * 2
-            - CONTENT_VERTICAL_MARGIN * 2
-            - AVATAR_VISUAL_INSET * 2
-        )
+    val avatarSize = (capsuleSize.height - CONTENT_VERTICAL_MARGIN * 2 - AVATAR_VISUAL_INSET * 2)
         .coerceAtLeast(1.dp)
-    // 字号自适应：不再写死 fontSize，每行可用高度 = (文字区域高度 - 上下边距 - 两行间距) / 2，
-    // 字号取行高的约 85%（行高 ≈ 字号 × 1.17），使文字高度正好填满每行的可用最大高度。
-    val textLineHeight = (
-        LocalSize.current.height
-            - OUTER_VERTICAL_PADDING * 2
-            - CONTENT_VERTICAL_MARGIN * 2
-            - TEXT_AREA_VERTICAL_PADDING * 2
-            - TEXT_LINE_SPACING
-        ) / 2
-    val textFontSize = (textLineHeight.coerceAtLeast(1.dp) * 0.85f).value.sp
+    // 9 版文字独立使用胶囊高度。对称留白不影响上面已经确定边长的居中头像。
+    val rowInset = if (layout == WidgetLayout.ONE_UI_9) 0.dp else CONTENT_VERTICAL_MARGIN
 
     Row(
         modifier = modifier
             .fillMaxSize()
             .background(Color.Transparent)
-            .padding(horizontal = OUTER_HORIZONTAL_PADDING, vertical = OUTER_VERTICAL_PADDING),
+            .padding(horizontal = layout.horizontalPadding, vertical = layout.verticalPadding),
         verticalAlignment = Alignment.CenterVertically,
         horizontalAlignment = Alignment.Start,
     ) {
@@ -283,13 +279,12 @@ fun MediumWidgetLayout(
             modifier = modifier
                 .fillMaxSize()
                 .cornerRadius(100.dp) // <-- 显式设置圆角以裁剪点击水波纹
-                .capsuleBackground(appearance, capsuleSize)
-                // 分别控制水平和垂直边距，使胶囊收紧时不改变头像和文字大小。
+                .capsuleBackground(appearance, capsuleSize, layout)
                 .padding(
                     start = CONTENT_START_MARGIN,
-                    top = CONTENT_VERTICAL_MARGIN,
+                    top = rowInset,
                     end = CONTENT_END_MARGIN,
-                    bottom = CONTENT_VERTICAL_MARGIN
+                    bottom = rowInset
                 )
                 .refreshOnClick(interactive),
             verticalAlignment = Alignment.CenterVertically,
@@ -320,38 +315,55 @@ fun MediumWidgetLayout(
 
             Spacer(modifier = GlanceModifier.width(8.dp))
 
-            // ── 右侧：日期文字（两行作为整体，与图片区域垂直居中对齐，上下各留 6dp）──
-            Column(
-                modifier = GlanceModifier
-                    .wrapContentWidth() // 宽度按内容自适应
-                    .fillMaxHeight() // 高度填满：与图片区域同高，两行文字整体垂直居中
-                    .padding(vertical = TEXT_AREA_VERTICAL_PADDING), // 上下各 6dp 间距
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalAlignment = Alignment.Start,
-            ) {
-                // 第一行：农历年，或空态固定文案。
-                Text(
-                    text = lines.first,
-                    style = TextStyle(
-                        color = appearance.capsuleTextColor(),
-                        fontSize = textFontSize,
-                        fontWeight = FontWeight.Bold,
-                    ),
-                    maxLines = 1,
+            if (layout == WidgetLayout.ONE_UI_9) {
+                OneUi9DateLines(lines, appearance, capsuleSize.height)
+            } else {
+                // 8.5 保留原字号、上下留白及无 Spacer 的两行布局。
+                val lineHeight = (
+                    capsuleSize.height - CONTENT_VERTICAL_MARGIN * 2
+                        - TEXT_AREA_VERTICAL_PADDING * 2 - TEXT_LINE_SPACING
+                    ) / 2
+                val style = TextStyle(
+                    color = appearance.capsuleTextColor(),
+                    fontSize = (lineHeight.coerceAtLeast(1.dp) * 0.85f).value.sp,
+                    fontWeight = FontWeight.Bold,
                 )
+                Column(
+                    modifier = GlanceModifier.wrapContentWidth().fillMaxHeight()
+                        .padding(vertical = TEXT_AREA_VERTICAL_PADDING),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalAlignment = Alignment.Start,
+                ) {
+                    Text(text = lines.first, style = style, maxLines = 1)
+                    Text(text = lines.second, style = style, maxLines = 1)
+                }
+            }
+        }
+    }
+}
 
-                // 此处当前没有 Spacer；TEXT_LINE_SPACING 仅参与字号预算，不额外插入垂直空隙。
-
-                // 第二行：农历月日，或空态固定文案。
-                Text(
-                    text = lines.second,
-                    style = TextStyle(
-                        color = appearance.capsuleTextColor(),
-                        fontSize = textFontSize,
-                        fontWeight = FontWeight.Bold,
-                    ),
-                    maxLines = 1,
-                )
+/** 按系统时钟的比例分别居中两行，避免字形和 TextView 自带的字体留白改变行距。 */
+@Composable
+private fun OneUi9DateLines(lines: Pair<String, String>, appearance: WidgetAppearance, capsuleHeight: Dp) {
+    val height = capsuleHeight.coerceAtLeast(1.dp)
+    val density = Density(LocalContext.current)
+    // 截图中 213px 的胶囊对应约 71px 行中心距。0.8 倍系统字号下，字面高度约 43px。
+    val pitch = height / 3
+    val preferredSize = (pitch.value / 1.2f).sp
+    // 大字体时先增高行框，给字体上下留白预留空间。两行最多占胶囊的 90%。
+    val maxSize = with(density) { (height * 0.30f).toSp() }
+    val fontSize = if (preferredSize < maxSize) preferredSize else maxSize
+    val lineHeight = maxOf(pitch, with(density) { fontSize.toDp() * 1.5f })
+    val style = TextStyle(color = appearance.capsuleTextColor(), fontSize = fontSize, fontWeight = FontWeight.Bold)
+    Column(
+        // 时钟的两行文字整体中心比胶囊中心略低。
+        modifier = GlanceModifier.wrapContentWidth().fillMaxHeight().padding(top = height * 0.04f),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalAlignment = Alignment.Start,
+    ) {
+        for (line in listOf(lines.first, lines.second)) {
+            Box(modifier = GlanceModifier.height(lineHeight), contentAlignment = Alignment.CenterStart) {
+                Text(text = line, style = style, maxLines = 1)
             }
         }
     }
@@ -377,14 +389,14 @@ fun MaxWidgetLayout(
     appearance: WidgetAppearance = WidgetAppearance(),
     interactive: Boolean = true,
 ) {
+    val layout = WidgetLayout.ONE_UI_8_5
     val capsuleSize = DpSize(
-        LocalSize.current.width - OUTER_HORIZONTAL_PADDING * 2,
-        LocalSize.current.height - OUTER_VERTICAL_PADDING * 2,
+        LocalSize.current.width - layout.horizontalPadding * 2,
+        LocalSize.current.height - layout.verticalPadding * 2,
     )
     // 头像边长在胶囊内容高度基础上再上下各收进 1.5dp。
     val avatarSize = (
-        LocalSize.current.height
-            - OUTER_VERTICAL_PADDING * 2
+        capsuleSize.height
             - CONTENT_VERTICAL_MARGIN * 2
             - AVATAR_VISUAL_INSET * 2
         )
@@ -392,8 +404,7 @@ fun MaxWidgetLayout(
     // 字号自适应：不再写死 fontSize，每行可用高度 = (文字区域高度 - 上下边距 - 两行间距) / 2，
     // 字号取行高的约 85%（行高 ≈ 字号 × 1.17），使文字高度正好填满每行的可用最大高度。
     val textLineHeight = (
-        LocalSize.current.height
-            - OUTER_VERTICAL_PADDING * 2
+        capsuleSize.height
             - CONTENT_VERTICAL_MARGIN * 2
             - TEXT_AREA_VERTICAL_PADDING * 2
             - TEXT_LINE_SPACING
@@ -404,7 +415,7 @@ fun MaxWidgetLayout(
         modifier = modifier
             .fillMaxSize()
             .background(Color.Transparent)
-            .padding(horizontal = OUTER_HORIZONTAL_PADDING, vertical = OUTER_VERTICAL_PADDING),
+            .padding(horizontal = layout.horizontalPadding, vertical = layout.verticalPadding),
         verticalAlignment = Alignment.CenterVertically,
         horizontalAlignment = Alignment.Start,
     ) {

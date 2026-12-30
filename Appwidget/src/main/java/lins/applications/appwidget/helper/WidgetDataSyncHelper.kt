@@ -4,7 +4,6 @@ import android.content.Context
 import androidx.glance.appwidget.GlanceAppWidgetManager
 import java.time.LocalDate
 import kotlinx.coroutines.CancellationException
-import lins.applications.appwidget.MyAppWidget
 import lins.applications.appwidget.data.CalendarRepositories
 import lins.libs.module_base.Logger
 import lins.libs.module_base.data.DailyRepository
@@ -26,16 +25,19 @@ data class WidgetSyncResult(val dataReady: Boolean, val cacheSaved: Boolean, val
 /** 连接共享仓库与 Glance 更新的协调层；所有小组件入口复用相同的同步顺序和错误语义。 */
 object WidgetDataSyncHelper {
     /**
-     * 请求所有已登记的 Glance 实例更新，单实例失败后继续其他实例。
-     * 枚举本身失败时返回 (total=0, failures=1) 作为整体失败标记，不能将 total=0 等同于成功。
+     * 请求两个入口下的全部实例更新。任一入口枚举失败计一次失败，不影响另一入口。
      * @param context 调用入口的 Context；长生命周期依赖使用 applicationContext，避免持有页面。
-     * @return 组件更新请求统计；枚举失败记为一次整体失败，不代表宿主已绘制完成。
+     * @return 两个入口的组件更新请求统计，不代表宿主已绘制完成。
      */
-    suspend fun updateAllWidgets(context: Context): WidgetUpdateResult = try {
-        val ids = GlanceAppWidgetManager(context).getGlanceIds(MyAppWidget::class.java)
-        updateWidgetsIndependently(ids) { id ->
+    suspend fun updateAllWidgets(context: Context): WidgetUpdateResult {
+        val manager by lazy { GlanceAppWidgetManager(context) }
+        return WidgetInstances(context).updateAll(
+            onEnumerationError = { receiver, e ->
+                Logger.e("WidgetSync", "Unable to enumerate widgets for ${receiver.name}", e)
+            },
+        ) { widget, id ->
             try {
-                MyAppWidget().update(context, id)
+                widget.update(context, manager.getGlanceIdBy(id))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -43,11 +45,6 @@ object WidgetDataSyncHelper {
                 throw e
             }
         }
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Exception) {
-        Logger.e("WidgetSync", "Unable to enumerate widgets", e)
-        WidgetUpdateResult(0, 1)
     }
 
     /**

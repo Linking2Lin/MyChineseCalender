@@ -2,8 +2,6 @@ package lins.applications.appwidget.helper
 
 import android.app.AlarmManager
 import android.app.PendingIntent
-import android.appwidget.AppWidgetManager
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -15,7 +13,6 @@ import androidx.work.WorkManager
 import androidx.work.workDataOf
 import java.time.LocalDate
 import java.util.concurrent.TimeUnit
-import lins.applications.appwidget.MyAppWidgetReceiver
 import lins.applications.appwidget.receiver.DateChangeReceiver
 import lins.applications.appwidget.worker.SyncDateWorker
 import lins.libs.module_base.time.CalendarDates
@@ -44,10 +41,9 @@ object WidgetScheduler {
     /**
      * 用实际桌面实例判断需求，避免仅因用户打开主页就长期运行农历同步。
      * @param context 调用入口的 Context；长生命周期依赖使用 applicationContext，避免持有页面。
-     * @return Boolean；true 表示系统登记了至少一个本组件实例。
+     * @return Boolean；两个添加入口中任一入口仍有桌面实例时返回 true。
      */
-    fun hasWidgets(context: Context): Boolean = AppWidgetManager.getInstance(context)
-        .getAppWidgetIds(ComponentName(context, MyAppWidgetReceiver::class.java)).isNotEmpty()
+    fun hasWidgets(context: Context): Boolean = WidgetInstances(context).hasWidgets()
 
     /**
      * 可重复调用；UPDATE 更新既有周期任务配置，删除最后一个实例后转为取消。
@@ -112,7 +108,7 @@ object WidgetScheduler {
      * @param context 调用入口的 Context；长生命周期依赖使用 applicationContext，避免持有页面。
      * @return Unit；取消本小组件的两类唯一任务及午夜闹钟，不影响其他后台任务。
      */
-    fun cancel(context: Context) {
+    private fun cancel(context: Context) {
         WorkManager.getInstance(context).apply {
             cancelUniqueWork(PERIODIC)
             cancelUniqueWork(LEGACY_IMMEDIATE)

@@ -23,6 +23,20 @@ fun PreWidgetContent() {
     }
 }
 
+/** 与原版使用相同的宿主尺寸与文案，便于对比两个桌面入口。 */
+@OptIn(ExperimentalGlancePreviewApi::class)
+@Preview(widthDp = 410, heightDp = 100)
+@Composable
+fun PreOneUi9WidgetContent() {
+    GlanceTheme {
+        WidgetContent(
+            date = LunarDateResponse(lunarYear = "丙午年，马", lunarDate = "二月初九"),
+            customBitmap = null,
+            layout = WidgetLayout.ONE_UI_9,
+        )
+    }
+}
+
 /**
  * 预览无日期、无自定义头像时的统一空态，检查中等布局的默认头像和两行固定文案。
  * @return Unit；为 IDE 发出静态 Glance 预览内容，不创建仓库或请求网络。
